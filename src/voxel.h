@@ -629,6 +629,22 @@ static inline bool b3VoxelFillFaceTileMask( const b3VoxelData* data, int wAxis, 
 	return any;
 }
 
+static inline uint32_t b3VoxelByteNonZeroMask( uint64_t v )
+{
+	uint64_t nz = ( ( ( v & 0x7F7F7F7F7F7F7F7FULL ) + 0x7F7F7F7F7F7F7F7FULL ) | v ) & 0x8080808080808080ULL;
+	return (uint32_t)( ( ( nz >> 7 ) * 0x0102040810204080ULL ) >> 56 );
+}
+
+static inline int b3VoxelCLZ64( uint64_t v )
+{
+	uint32_t hi = (uint32_t)( v >> 32 );
+	if ( hi != 0u )
+	{
+		return (int)b3CLZ32( hi );
+	}
+	return 32 + (int)b3CLZ32( (uint32_t)v );
+}
+
 // Single-pass brick pre-scan computing which slice indices w in [lo..hi] contain at least one
 // exposed face for each of the 6 cardinal directions (bit (w - lo[wAxis]) in active[d]).
 // Returns false if no surface voxel overlaps [lo..hi] at all.
@@ -725,13 +741,8 @@ static inline bool b3VoxelActiveFaceSlices( const b3VoxelData* data, const int l
 						foldX0 |= foldX0 >> 32;
 						foldX0 |= foldX0 >> 16;
 						foldX0 |= foldX0 >> 8;
-						uint32_t xb = (uint32_t)( foldX0 & 0xFFULL );
-						while ( xb != 0u )
-						{
-							int lx = (int)b3CTZ32( xb );
-							xb &= xb - 1u;
-							active[0] |= 1ULL << ( ox + lx - lo[0] );
-						}
+						uint64_t xb = foldX0 & 0xFFULL;
+						active[0] |= ( ox >= lo[0] ) ? ( xb << ( ox - lo[0] ) ) : ( xb >> ( lo[0] - ox ) );
 					}
 				}
 				if ( foldX1 != 0ULL )
@@ -742,13 +753,8 @@ static inline bool b3VoxelActiveFaceSlices( const b3VoxelData* data, const int l
 						foldX1 |= foldX1 >> 32;
 						foldX1 |= foldX1 >> 16;
 						foldX1 |= foldX1 >> 8;
-						uint32_t xb = (uint32_t)( foldX1 & 0xFFULL );
-						while ( xb != 0u )
-						{
-							int lx = (int)b3CTZ32( xb );
-							xb &= xb - 1u;
-							active[1] |= 1ULL << ( ox + lx - lo[0] );
-						}
+						uint64_t xb = foldX1 & 0xFFULL;
+						active[1] |= ( ox >= lo[0] ) ? ( xb << ( ox - lo[0] ) ) : ( xb >> ( lo[0] - ox ) );
 					}
 				}
 				if ( foldY0 != 0ULL )
@@ -756,13 +762,8 @@ static inline bool b3VoxelActiveFaceSlices( const b3VoxelData* data, const int l
 					if ( wideAxis[1] ) active[2] = ~0ULL;
 					else
 					{
-						for ( int ly = ly0; ly <= ly1; ++ly )
-						{
-							if ( ( foldY0 & ( 0xFFULL << ( ly << 3 ) ) ) != 0ULL )
-							{
-								active[2] |= 1ULL << ( oy + ly - lo[1] );
-							}
-						}
+						uint64_t yb = (uint64_t)b3VoxelByteNonZeroMask( foldY0 );
+						active[2] |= ( oy >= lo[1] ) ? ( yb << ( oy - lo[1] ) ) : ( yb >> ( lo[1] - oy ) );
 					}
 				}
 				if ( foldY1 != 0ULL )
@@ -770,13 +771,8 @@ static inline bool b3VoxelActiveFaceSlices( const b3VoxelData* data, const int l
 					if ( wideAxis[1] ) active[3] = ~0ULL;
 					else
 					{
-						for ( int ly = ly0; ly <= ly1; ++ly )
-						{
-							if ( ( foldY1 & ( 0xFFULL << ( ly << 3 ) ) ) != 0ULL )
-							{
-								active[3] |= 1ULL << ( oy + ly - lo[1] );
-							}
-						}
+						uint64_t yb = (uint64_t)b3VoxelByteNonZeroMask( foldY1 );
+						active[3] |= ( oy >= lo[1] ) ? ( yb << ( oy - lo[1] ) ) : ( yb >> ( lo[1] - oy ) );
 					}
 				}
 			}

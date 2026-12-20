@@ -310,6 +310,7 @@ typedef struct b3ContinuousContext
 	b3World* world;
 	b3BodySim* fastBodySim;
 	b3Shape* fastShape;
+	b3Shape* toiShape;
 	b3Vec3 centroid1, centroid2;
 	b3Sweep sweep;
 	// World base for re-centering sweeps. Keeps TOI in float precision far from the origin.
@@ -405,7 +406,8 @@ static bool b3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 	b3Sweep sweepA = b3MakeRelativeSweep( bodySim, continuousContext->base );
 
 	// Time of impact versus shape. Supports all shape types
-	b3TOIOutput output = b3ShapeTimeOfImpact( shape, fastShape, &sweepA, &continuousContext->sweep, continuousContext->fraction );
+	b3TOIOutput output = b3ShapeTimeOfImpact( shape, continuousContext->toiShape, &sweepA, &continuousContext->sweep,
+											  continuousContext->fraction );
 	if ( isSensor )
 	{
 		// Only accept a sensor hit that is sooner than the current solid hit.
@@ -448,6 +450,28 @@ static bool b3ContinuousQueryCallback( int proxyId, uint64_t userData, void* con
 
 	// Continue query
 	return true;
+}
+
+static bool b3IsThinVoxelSlab( const b3VoxelData* data )
+{
+	if ( data == NULL || data->solidCellCount <= 0 || data->solidCellCount > 64 )
+	{
+		return false;
+	}
+	b3Vec3 ext = b3Sub( data->tightLocalAABB.upperBound, data->tightLocalAABB.lowerBound );
+	float minExtent = b3MinFloat( ext.x, b3MinFloat( ext.y, ext.z ) );
+	if ( minExtent > 0.15f )
+	{
+		return false;
+	}
+	float boxVol = ext.x * ext.y * ext.z;
+	if ( boxVol <= 1.0e-9f )
+	{
+		return false;
+	}
+	float cellVol = data->cellSize * data->cellSize * data->cellSize;
+	float fillRatio = ( (float)data->solidCellCount * cellVol ) / boxVol;
+	return fillRatio >= 0.35f;
 }
 
 static bool b3IsShapeFast( const b3Shape* shape, b3Vec3 centroid1, b3Vec3 centroid2, float rotationChord, float safetyFactor )
@@ -534,8 +558,8 @@ static void b3SolveContinuous( b3World* world, int bodySimIndex, b3TaskContext* 
 		// Store this to avoid double computation in the case there is no impact event
 		fastShape->aabb = box2;
 
-		// No continuous collision for meshes, height fields, or voxel grids as the moving shape
-		if ( fastShape->type == b3_meshShape || fastShape->type == b3_heightShape || fastShape->type == b3_voxelShape )
+		// No continuous collision for meshes, height fields, or large/sparse voxel grids as the moving shape
+		if ( fastShape->type == b3_meshShape || fastShape->type == b3_heightShape )
 		{
 			continue;
 		}
@@ -546,9 +570,32 @@ static void b3SolveContinuous( b3World* world, int bodySimIndex, b3TaskContext* 
 			continue;
 		}
 
+		b3BoxHull slabBox;
+		b3Shape slabProxy;
+		b3Shape* toiShape = fastShape;
+		if ( fastShape->type == b3_voxelShape )
+		{
+			if ( !b3IsThinVoxelSlab( fastShape->voxel ) )
+			{
+				continue;
+			}
+			b3Vec3 slabCenter = b3AABB_Center( fastShape->voxel->tightLocalAABB );
+			b3Vec3 slabHalf = b3AABB_Extents( fastShape->voxel->tightLocalAABB );
+			b3Transform slabXf = { slabCenter, b3Quat_identity };
+			slabBox = b3MakeTransformedBoxHull( slabHalf.x, slabHalf.y, slabHalf.z, slabXf );
+			slabProxy = *fastShape;
+			slabProxy.type = b3_hullShape;
+			slabProxy.hull = &slabBox.base;
+			slabProxy.localCentroid = slabCenter;
+			toiShape = &slabProxy;
+			context.centroid1 = b3TransformPoint( xf1, slabCenter );
+			context.centroid2 = b3TransformPoint( xf2, slabCenter );
+		}
+		context.toiShape = toiShape;
+
 		if ( isBullet == false )
 		{
-			bool isShapeFast = b3IsShapeFast( fastShape, context.centroid1, context.centroid2, rotationChord, safetyFactor );
+			bool isShapeFast = b3IsShapeFast( toiShape, context.centroid1, context.centroid2, rotationChord, safetyFactor );
 			if ( isShapeFast == false )
 			{
 				continue;
@@ -558,7 +605,7 @@ static void b3SolveContinuous( b3World* world, int bodySimIndex, b3TaskContext* 
 		b3AABB sweptBox = b3AABB_Union( box1, box2 );
 		b3DynamicTree_Query( staticTree, sweptBox, B3_DEFAULT_MASK_BITS, false, b3ContinuousQueryCallback, &context );
 
-		if ( isBullet )
+		if ( isBullet && fastShape->type != b3_voxelShape )
 		{
 			b3DynamicTree_Query( kinematicTree, sweptBox, B3_DEFAULT_MASK_BITS, false, b3ContinuousQueryCallback, &context );
 			b3DynamicTree_Query( dynamicTree, sweptBox, B3_DEFAULT_MASK_BITS, false, b3ContinuousQueryCallback, &context );

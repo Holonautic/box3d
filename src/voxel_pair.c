@@ -38,7 +38,7 @@ static void b3GatherVoxelPairCandidates( b3VoxelCandList* out, const b3VoxelData
 
 	float hB = dataB->cellSize;
 	float invHB = dataB->invCellSize;
-	float invHA = dataA->invCellSize;
+	b3Matrix3 rotBtoA = b3MakeMatrixFromQuat( xfBtoA.q );
 
 	int bx0 = b3MaxInt( 0, b3VoxelFloorDiv8( (int)floorf( ( boundsAInB.lowerBound.x - dataB->origin.x ) * invHB ) ) );
 	int by0 = b3MaxInt( 0, b3VoxelFloorDiv8( (int)floorf( ( boundsAInB.lowerBound.y - dataB->origin.y ) * invHB ) ) );
@@ -60,52 +60,53 @@ static void b3GatherVoxelPairCandidates( b3VoxelCandList* out, const b3VoxelData
 					continue;
 				}
 				int ox = bx << 3;
+
+				// Copy brick occupancy words masked to interior cells and tight-bound occupied cells before transforming into A.
+				int dIdx = b3VoxelDirIndex( dataB, bx, by, bz );
+				const b3VoxelBrick* b = dataB->bricks + dataB->directory[dIdx];
+				uint64_t words[8];
+				uint64_t occXY = 0ULL;
+				int lzMin = 8, lzMax = -1;
+				for ( int lz = 0; lz < 8; ++lz )
+				{
+					uint64_t w = b->words[lz] & b3VoxelInteriorSliceMask( dataB, bx, by, bz, lz );
+					words[lz] = w;
+					if ( w != 0ULL )
+					{
+						occXY |= w;
+						if ( lz < lzMin ) lzMin = lz;
+						lzMax = lz;
+					}
+				}
+				if ( occXY == 0ULL )
+				{
+					continue;
+				}
+				int lyMin = (int)b3CTZ64( occXY ) >> 3;
+				int lyMax = ( 63 - b3VoxelCLZ64( occXY ) ) >> 3;
+				uint64_t fx = occXY;
+				fx |= fx >> 32;
+				fx |= fx >> 16;
+				fx |= fx >> 8;
+				uint32_t xBits = (uint32_t)( fx & 0xFFULL );
+				int lxMin = (int)b3CTZ32( xBits );
+				int lxMax = 31 - (int)b3CLZ32( xBits );
+
 				b3AABB brickBoxB = {
-					{ dataB->origin.x + (float)ox * hB, dataB->origin.y + (float)oy * hB, dataB->origin.z + (float)oz * hB },
-					{ dataB->origin.x + (float)b3MinInt( ox + 8, dataB->cellCountX ) * hB,
-					  dataB->origin.y + (float)b3MinInt( oy + 8, dataB->cellCountY ) * hB,
-					  dataB->origin.z + (float)b3MinInt( oz + 8, dataB->cellCountZ ) * hB },
+					{ dataB->origin.x + (float)( ox + lxMin ) * hB, dataB->origin.y + (float)( oy + lyMin ) * hB,
+					  dataB->origin.z + (float)( oz + lzMin ) * hB },
+					{ dataB->origin.x + (float)( ox + lxMax + 1 ) * hB, dataB->origin.y + (float)( oy + lyMax + 1 ) * hB,
+					  dataB->origin.z + (float)( oz + lzMax + 1 ) * hB },
 				};
 				b3AABB brickInA = b3AABB_Transform( xfBtoA, brickBoxB );
 				brickInA.lowerBound = b3Sub( brickInA.lowerBound, sVec );
 				brickInA.upperBound = b3Add( brickInA.upperBound, sVec );
-
-				int abx0 = b3MaxInt( 0, b3VoxelFloorDiv8( (int)floorf( ( brickInA.lowerBound.x - dataA->origin.x ) * invHA ) ) );
-				int aby0 = b3MaxInt( 0, b3VoxelFloorDiv8( (int)floorf( ( brickInA.lowerBound.y - dataA->origin.y ) * invHA ) ) );
-				int abz0 = b3MaxInt( 0, b3VoxelFloorDiv8( (int)floorf( ( brickInA.lowerBound.z - dataA->origin.z ) * invHA ) ) );
-				int abx1 = b3MinInt( dataA->brickCountX - 1, b3VoxelFloorDiv8( (int)floorf( ( brickInA.upperBound.x - dataA->origin.x ) * invHA ) ) );
-				int aby1 = b3MinInt( dataA->brickCountY - 1, b3VoxelFloorDiv8( (int)floorf( ( brickInA.upperBound.y - dataA->origin.y ) * invHA ) ) );
-				int abz1 = b3MinInt( dataA->brickCountZ - 1, b3VoxelFloorDiv8( (int)floorf( ( brickInA.upperBound.z - dataA->origin.z ) * invHA ) ) );
-				bool hitsA = false;
-				for ( int abz = abz0; abz <= abz1 && !hitsA; ++abz )
-				{
-					for ( int aby = aby0; aby <= aby1 && !hitsA; ++aby )
-					{
-						for ( int abx = abx0; abx <= abx1; ++abx )
-						{
-							if ( b3VoxelBitTest( dataA->surfaceBricks, b3VoxelBrickBitIndex( dataA, abx, aby, abz ) ) )
-							{
-								hitsA = true;
-								break;
-							}
-						}
-					}
-				}
-				if ( !hitsA )
+				if ( dataA->surfaceBrickCount == 0 || !b3VoxelHasSurfaceInBox( dataA, brickInA ) )
 				{
 					continue;
 				}
 
-				// Copy brick occupancy words masked to interior cells, then greedy-merge into exact local boxes.
-				int dIdx = b3VoxelDirIndex( dataB, bx, by, bz );
-				const b3VoxelBrick* b = dataB->bricks + dataB->directory[dIdx];
-				uint64_t words[8];
-				for ( int lz = 0; lz < 8; ++lz )
-				{
-					words[lz] = b->words[lz] & b3VoxelInteriorSliceMask( dataB, bx, by, bz, lz );
-				}
-
-				for ( int lz = 0; lz < 8; ++lz )
+				for ( int lz = lzMin; lz <= lzMax; ++lz )
 				{
 					while ( words[lz] != 0ULL )
 					{
@@ -130,7 +131,7 @@ static void b3GatherVoxelPairCandidates( b3VoxelCandList* out, const b3VoxelData
 						}
 
 						int lz1 = lz + 1;
-						while ( lz1 < 8 && ( words[lz1] & yxMask ) == yxMask )
+						while ( lz1 <= lzMax && ( words[lz1] & yxMask ) == yxMask )
 						{
 							++lz1;
 						}
@@ -148,9 +149,8 @@ static void b3GatherVoxelPairCandidates( b3VoxelCandList* out, const b3VoxelData
 									   dataB->origin.z + (float)( oz + lz1 ) * hB };
 						b3Vec3 half = b3MulSV( 0.5f, b3Sub( bHi, bLo ) );
 						b3Vec3 center = b3MulSV( 0.5f, b3Add( bLo, bHi ) );
-						b3BoxHull boxHull = b3MakeBoxHull( half.x, half.y, half.z );
-						b3Transform boxToA = { b3TransformPoint( xfBtoA, center ), xfBtoA.q };
-						b3GatherVoxelHullCandidates( out, dataA, &boxHull.base, boxToA, specDist, linearSlop );
+						b3GatherVoxelBoxCandidates( out, dataA, b3TransformPoint( xfBtoA, center ), rotBtoA, half,
+													 specDist, linearSlop );
 					}
 				}
 			}

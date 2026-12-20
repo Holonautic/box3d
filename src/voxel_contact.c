@@ -44,18 +44,6 @@ void b3VoxPushCand( b3VoxelCandList* list, const b3VoxelCandManifold* cand )
 	list->items[list->count++] = *cand;
 }
 
-static inline float b3VoxVecAxis( b3Vec3 v, int axis )
-{
-	return axis == 0 ? v.x : ( axis == 1 ? v.y : v.z );
-}
-
-static inline void b3VoxSetVecAxis( b3Vec3* v, int axis, float val )
-{
-	if ( axis == 0 ) v->x = val;
-	else if ( axis == 1 ) v->y = val;
-	else v->z = val;
-}
-
 uint32_t b3VoxMakeFeatureId( int faceCode, int sliceIndex, b3FeaturePair pair )
 {
 	uint32_t planeKey16 = ( ( (uint32_t)faceCode & 7u ) << 13 ) | ( (uint32_t)sliceIndex & 0x1FFFu );
@@ -63,8 +51,8 @@ uint32_t b3VoxMakeFeatureId( int faceCode, int sliceIndex, b3FeaturePair pair )
 	return ( planeKey16 << 16 ) | hullFeat16;
 }
 
-static int b3VoxClipPolySlab( b3VoxelClipVtx* out, const b3VoxelClipVtx* in, int count, int axis, float sign, float bound,
-							  int edgeTag )
+int b3VoxClipPolySlab( b3VoxelClipVtx* out, const b3VoxelClipVtx* in, int count, int axis, float sign, float bound,
+					   int edgeTag )
 {
 	if ( count <= 0 )
 	{
@@ -123,7 +111,7 @@ static int b3VoxClipPolySlab( b3VoxelClipVtx* out, const b3VoxelClipVtx* in, int
 	return outCount;
 }
 
-static int b3VoxClipPolyPlane( b3VoxelClipVtx* out, const b3VoxelClipVtx* in, int count, b3Plane plane, int edgeTag )
+int b3VoxClipPolyPlane( b3VoxelClipVtx* out, const b3VoxelClipVtx* in, int count, b3Plane plane, int edgeTag )
 {
 	if ( count <= 0 )
 	{
@@ -181,7 +169,7 @@ static int b3VoxClipPolyPlane( b3VoxelClipVtx* out, const b3VoxelClipVtx* in, in
 	return outCount;
 }
 
-static bool b3VoxClosestEdgePair( b3Vec3 p1, b3Vec3 q1, b3Vec3 p2, b3Vec3 q2, b3Vec3* outA, b3Vec3* outB )
+bool b3VoxClosestEdgePair( b3Vec3 p1, b3Vec3 q1, b3Vec3 p2, b3Vec3 q2, b3Vec3* outA, b3Vec3* outB )
 {
 	b3Vec3 d1 = b3Sub( q1, p1 );
 	b3Vec3 d2 = b3Sub( q2, p2 );
@@ -603,9 +591,9 @@ void b3GatherVoxelCapsuleCandidates( b3VoxelCandList* out, const b3VoxelData* da
 	}
 }
 
-static uint8_t b3VoxComputeRectConvexEdges( const b3VoxelData* data, int wAxis, int wSign, int uAxis, int vAxis,
-											int w, int u0, int u1, int v0, int v1, int hu0, int hu1, int hv0, int hv1,
-											uint8_t checkMask )
+uint8_t b3VoxComputeRectConvexEdges( const b3VoxelData* data, int wAxis, int wSign, int uAxis, int vAxis,
+									 int w, int u0, int u1, int v0, int v1, int hu0, int hu1, int hv0, int hv1,
+									 uint8_t checkMask )
 {
 	uint8_t anyMask = 0u;
 	uint8_t allMask = 0u;
@@ -640,58 +628,9 @@ static uint8_t b3VoxComputeRectConvexEdges( const b3VoxelData* data, int wAxis, 
 	return (uint8_t)( anyMask | ( allMask << 4 ) );
 }
 
-static inline bool b3VoxInRectVoronoiCone( b3Vec3 n, int wAxis, int wSign, int uAxis, int vAxis, uint8_t convexEdgeMask )
-{
-	if ( b3VoxVecAxis( n, wAxis ) * (float)wSign < -1.0e-4f )
-	{
-		return false;
-	}
-	float nu = b3VoxVecAxis( n, uAxis );
-	float nv = b3VoxVecAxis( n, vAxis );
-	if ( nu < -1.0e-4f && ( convexEdgeMask & B3_RECT_EDGE_NEG_U ) == 0u )
-	{
-		return false;
-	}
-	if ( nu > 1.0e-4f && ( convexEdgeMask & B3_RECT_EDGE_POS_U ) == 0u )
-	{
-		return false;
-	}
-	if ( nv < -1.0e-4f && ( convexEdgeMask & B3_RECT_EDGE_NEG_V ) == 0u )
-	{
-		return false;
-	}
-	if ( nv > 1.0e-4f && ( convexEdgeMask & B3_RECT_EDGE_POS_V ) == 0u )
-	{
-		return false;
-	}
-	return true;
-}
-
-static inline bool b3VoxVerifyPointVoronoi( const b3VoxelData* data, int wAxis, int wSign, int uAxis, int vAxis,
-											int w, int u0, int u1, int v0, int v1, b3Vec3 pt, b3Vec3 n )
-{
-	float invH = data->invCellSize;
-	int hit[3];
-	hit[wAxis] = w;
-	hit[uAxis] = b3ClampInt( (int)floorf( ( b3VoxVecAxis( pt, uAxis ) - b3VoxVecAxis( data->origin, uAxis ) ) * invH ), u0, u1 - 1 );
-	hit[vAxis] = b3ClampInt( (int)floorf( ( b3VoxVecAxis( pt, vAxis ) - b3VoxVecAxis( data->origin, vAxis ) ) * invH ), v0, v1 - 1 );
-
-	int s[3] = { 0, 0, 0 };
-	s[wAxis] = wSign;
-	float nu = b3VoxVecAxis( n, uAxis );
-	float nv = b3VoxVecAxis( n, vAxis );
-	if ( nu > 1.0e-3f ) s[uAxis] = 1;
-	else if ( nu < -1.0e-3f ) s[uAxis] = -1;
-	if ( nv > 1.0e-3f ) s[vAxis] = 1;
-	else if ( nv < -1.0e-3f ) s[vAxis] = -1;
-
-	uint8_t fmask = b3VoxelCellExposedMaskFast( data, hit[0], hit[1], hit[2] );
-	return b3VoxelVoronoiActive( data, hit[0], hit[1], hit[2], fmask, s[0], s[1], s[2] );
-}
-
 // True when every cell of rect R in [hu0..hu1) x [hv0..hv1) is exposed on its opposite face (-wSign).
-static bool b3VoxRectOppositeExposed( const b3VoxelData* data, int wAxis, int wSign, int uAxis, int vAxis,
-									  int w, int hu0, int hu1, int hv0, int hv1 )
+bool b3VoxRectOppositeExposed( const b3VoxelData* data, int wAxis, int wSign, int uAxis, int vAxis,
+							   int w, int hu0, int hu1, int hv0, int hv1 )
 {
 	int oppW = w - wSign;
 	for ( int v = hv0; v < hv1; ++v )
@@ -775,17 +714,33 @@ static void b3CollideHullAndRect( b3VoxelCandList* out, const b3VoxelData* data,
 	uint8_t allConvexEdgeMask = edgeMaskPacked >> 4;
 	b3Vec3 faceNormal = b3_voxelFaceNormals[dirCode];
 
-	// Find minimum hull vertex along faceNormal.
+	// Find minimum hull vertex along faceNormal using 4-wide SoA SIMD (exact tie-break to lowest index).
 	int vCount = hullB->vertexCount;
+	int aligned4 = ( vCount + 3 ) & ~3;
+	const float* pwFace = pSoa[wAxis];
+	b3FloatW4 signW = b3SplatW4( (float)wSign );
+	b3FloatW4 minW = b3SplatW4( FLT_MAX );
+	b3FloatW4 minIdxW = b3ZeroW4();
+	for ( int i = 0; i < aligned4; i += 4 )
+	{
+		b3FloatW4 d = b3MulW4( b3LoadW4( pwFace + i ), signW );
+		b3FloatW4 idx = b3SetW4( (float)i, (float)( i + 1 ), (float)( i + 2 ), (float)( i + 3 ) );
+		b3FloatW4 lt = b3LessThanW4( d, minW );
+		minW = b3BlendW4( minW, d, lt );
+		minIdxW = b3BlendW4( minIdxW, idx, lt );
+	}
+	float minD4[4], minI4[4];
+	b3StoreW4( minD4, minW );
+	b3StoreW4( minI4, minIdxW );
 	int minVert = 0;
 	float minDot = FLT_MAX;
-	for ( int i = 0; i < vCount; ++i )
+	for ( int k = 0; k < 4; ++k )
 	{
-		float d = b3VoxVecAxis( ptsInA[i], wAxis ) * (float)wSign;
-		if ( d < minDot )
+		int ci = (int)minI4[k];
+		if ( minD4[k] < minDot || ( minD4[k] == minDot && ci < minVert ) )
 		{
-			minDot = d;
-			minVert = i;
+			minDot = minD4[k];
+			minVert = ci;
 		}
 	}
 	faceSep = minDot - signedPlane;
@@ -955,15 +910,17 @@ static void b3CollideHullAndRect( b3VoxelCandList* out, const b3VoxelData* data,
 								( no >= 0.0f ? sHi[oAxis] : sLo[oAxis] ) * no;
 				const float* pw = pSoa[wAxis];
 				const float* po = pSoa[oAxis];
-				float hullMin = FLT_MAX;
-				for ( int i = 0; i < vCount; ++i )
+				b3FloatW4 nwW = b3SplatW4( nw );
+				b3FloatW4 noW = b3SplatW4( no );
+				b3FloatW4 minProj = b3SplatW4( FLT_MAX );
+				for ( int i = 0; i < aligned4; i += 4 )
 				{
-					float proj = nw * pw[i] + no * po[i];
-					if ( proj < hullMin )
-					{
-						hullMin = proj;
-					}
+					b3FloatW4 proj = b3MulAddW4( b3MulW4( nwW, b3LoadW4( pw + i ) ), noW, b3LoadW4( po + i ) );
+					minProj = b3MinW4( minProj, proj );
 				}
+				float mp4[4];
+				b3StoreW4( mp4, minProj );
+				float hullMin = b3MinFloat( b3MinFloat( mp4[0], mp4[1] ), b3MinFloat( mp4[2], mp4[3] ) );
 				float sep = hullMin - slabMax;
 				if ( sep > specDist )
 				{
@@ -1367,6 +1324,22 @@ static void b3CollideHullAndRect( b3VoxelCandList* out, const b3VoxelData* data,
 
 // Gather candidate hull-vs-voxel manifolds using query-window greedy 2D coplanar face coalescing.
 void b3GatherVoxelHullCandidates( b3VoxelCandList* out, const b3VoxelData* data, const b3HullData* hullB,
+								  b3Transform xfBtoA, float specDist, float linearSlop )
+{
+	b3Vec3 boxCenter, boxHalf;
+	b3Matrix3 boxLocalRot;
+	if ( b3IsOrthogonalBoxHull( hullB, &boxCenter, &boxHalf, &boxLocalRot ) )
+	{
+		b3Matrix3 rotBtoA = b3MakeMatrixFromQuat( xfBtoA.q );
+		b3Matrix3 boxRot = b3MulMM( rotBtoA, boxLocalRot );
+		b3GatherVoxelBoxCandidates( out, data, b3TransformPoint( xfBtoA, boxCenter ), boxRot, boxHalf, specDist,
+									 linearSlop );
+		return;
+	}
+	b3GatherVoxelHullCandidatesGeneral( out, data, hullB, xfBtoA, specDist, linearSlop );
+}
+
+void b3GatherVoxelHullCandidatesGeneral( b3VoxelCandList* out, const b3VoxelData* data, const b3HullData* hullB,
 										 b3Transform xfBtoA, float specDist, float linearSlop )
 {
 	int vCount = hullB->vertexCount;
@@ -1443,6 +1416,13 @@ void b3GatherVoxelHullCandidates( b3VoxelCandList* out, const b3VoxelData* data,
 		pZ[i] = p.z;
 		hullAABB.lowerBound = b3Min( hullAABB.lowerBound, p );
 		hullAABB.upperBound = b3Max( hullAABB.upperBound, p );
+	}
+	int aligned4 = ( vCount + 3 ) & ~3;
+	for ( int k = vCount; k < aligned4; ++k )
+	{
+		pX[k] = pX[0];
+		pY[k] = pY[0];
+		pZ[k] = pZ[0];
 	}
 	b3Vec3 sVec = { specDist, specDist, specDist };
 	b3AABB qBox = { b3Sub( hullAABB.lowerBound, sVec ), b3Add( hullAABB.upperBound, sVec ) };

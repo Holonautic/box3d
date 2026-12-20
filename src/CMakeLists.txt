@@ -97,6 +97,7 @@ set(BOX3D_SOURCE_FILES
 	triangle_manifold.c
 	types.c
 	verstable.h
+	voxel_box.c
 	voxel_contact.c
 	voxel_internal.h
 	voxel_pair.c

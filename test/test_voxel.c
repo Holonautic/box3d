@@ -12,6 +12,8 @@
 #include "shape.h"
 #include "test_macros.h"
 #include "voxel.h"
+#include "voxel_internal.h"
+#include "arena_allocator.h"
 #include "world_snapshot.h"
 
 #include <math.h>
@@ -2213,6 +2215,248 @@ static int TestFillBoxesSetCellsSkipAndBuriedQuery( void )
 	return 0;
 }
 
+static int TestBoxVsVoxelMatchesGeneralHull( void )
+{
+	// 1. SWAR byte-nonzero extraction matches scalar byte scan across sparse & full patterns.
+	{
+		uint64_t patterns[] = {
+			0ULL,
+			1ULL,
+			0x80ULL,
+			0x0100000000000000ULL,
+			0x8000000000000000ULL,
+			0x00FF018000024001ULL,
+			0xFFFFFFFFFFFFFFFFULL,
+		};
+		for ( size_t p = 0; p < sizeof( patterns ) / sizeof( patterns[0] ); ++p )
+		{
+			uint64_t v = patterns[p];
+			uint32_t expected = 0u;
+			for ( int b = 0; b < 8; ++b )
+			{
+				if ( ( v & ( 0xFFULL << ( b * 8 ) ) ) != 0ULL )
+				{
+					expected |= 1u << b;
+				}
+			}
+			ENSURE( b3VoxelByteNonZeroMask( v ) == expected );
+		}
+	}
+
+	// 2. Non-box 8-vertex frustum/prism MUST NOT misclassify as an orthogonal box.
+	{
+		b3Vec3 frustumPts[8] = {
+			{ -0.3f, -0.2f, -0.3f }, { 0.3f, -0.2f, -0.3f }, { 0.3f, -0.2f, 0.3f }, { -0.3f, -0.2f, 0.3f },
+			{ -0.2f, 0.2f, -0.2f },	 { 0.2f, 0.2f, -0.2f },	 { 0.2f, 0.2f, 0.2f },	{ -0.2f, 0.2f, 0.2f },
+		};
+		b3HullData* frustum = b3CreateHull( frustumPts, 8, 8 );
+		ENSURE( frustum != NULL );
+		b3Vec3 c, h;
+		b3Matrix3 r;
+		ENSURE( !b3IsOrthogonalBoxHull( frustum, &c, &h, &r ) );
+		b3DestroyHull( frustum );
+	}
+
+	// 3. Exact candidate parity (normal, point, separation, feature pair, triangleIndex) between
+	// b3GatherVoxelBoxCandidates and b3GatherVoxelHullCandidatesGeneral across faces, edges, corners, seams.
+	b3VoxelDef def = b3DefaultVoxelDef();
+	def.cellSize = 0.1f;
+	def.cellCountX = 24;
+	def.cellCountY = 16;
+	def.cellCountZ = 24;
+	b3VoxelData* terrain = b3CreateVoxelData( &def );
+	b3VoxelBox terrainBoxes[] = {
+		{ 0, 0, 0, 24, 4, 24, 1, 0 },
+		{ 10, 4, 8, 16, 7, 16, 1, 0 },
+		{ 12, 4, 10, 14, 6, 12, 0, 0 },
+		{ 4, 4, 10, 7, 6, 13, 1, 0 },
+	};
+	b3VoxelData_FillBoxes( terrain, terrainBoxes, 4 );
+
+	b3Arena arena = b3CreateArena( 64 * 1024 );
+	uint32_t rng = 0x51A7F00Du;
+	int compared = 0;
+
+	for ( int trial = 0; trial < 200; ++trial )
+	{
+		float hx = 0.06f + 0.28f * ( (float)( VoxelRand( &rng ) & 1023u ) / 1023.0f );
+		float hy = 0.06f + 0.28f * ( (float)( VoxelRand( &rng ) & 1023u ) / 1023.0f );
+		float hz = 0.06f + 0.28f * ( (float)( VoxelRand( &rng ) & 1023u ) / 1023.0f );
+		b3BoxHull boxHull = b3MakeBoxHull( hx, hy, hz );
+
+		b3Vec3 c, h;
+		b3Matrix3 r;
+		ENSURE( b3IsOrthogonalBoxHull( &boxHull.base, &c, &h, &r ) );
+		ENSURE( b3Length( c ) < 1.0e-5f );
+		ENSURE( fabsf( h.x - hx ) < 1.0e-5f && fabsf( h.y - hy ) < 1.0e-5f && fabsf( h.z - hz ) < 1.0e-5f );
+
+		b3Transform xf;
+		if ( trial < 40 )
+		{
+			// Exercise axis-aligned resting face, stair-step, and seam poses.
+			int mode = trial % 4;
+			xf.q = b3Quat_identity;
+			if ( mode == 0 ) xf.p = (b3Vec3){ 0.8f, 0.4f + hy - 0.002f, 0.8f };
+			else if ( mode == 1 ) xf.p = (b3Vec3){ 1.0f, 0.7f + hy - 0.002f, 1.2f };
+			else if ( mode == 2 ) xf.p = (b3Vec3){ 0.71f, 0.55f, 1.15f };
+			else xf.p = (b3Vec3){ 1.2f, 0.4f + hy - 0.001f, 1.1f };
+		}
+		else
+		{
+			float ax = 2.0f * ( (float)( VoxelRand( &rng ) & 1023u ) / 1023.0f ) - 1.0f;
+			float ay = 2.0f * ( (float)( VoxelRand( &rng ) & 1023u ) / 1023.0f ) - 1.0f;
+			float az = 2.0f * ( (float)( VoxelRand( &rng ) & 1023u ) / 1023.0f ) - 1.0f;
+			float al = sqrtf( ax * ax + ay * ay + az * az );
+			b3Vec3 axis = al > 1.0e-4f ? (b3Vec3){ ax / al, ay / al, az / al } : (b3Vec3){ 0.0f, 1.0f, 0.0f };
+			float angle = 3.14159265f * ( (float)( VoxelRand( &rng ) & 1023u ) / 1023.0f );
+			xf.q = b3MakeQuatFromAxisAngle( axis, angle );
+			xf.p = (b3Vec3){
+				0.3f + 1.8f * ( (float)( VoxelRand( &rng ) & 1023u ) / 1023.0f ),
+				0.32f + 0.55f * ( (float)( VoxelRand( &rng ) & 1023u ) / 1023.0f ),
+				0.3f + 1.8f * ( (float)( VoxelRand( &rng ) & 1023u ) / 1023.0f ),
+			};
+		}
+
+		b3Arena loopArena = arena;
+		b3VoxelCandList boxList = {
+			.arena = &loopArena,
+			.items = (b3VoxelCandManifold*)b3Bump( &loopArena, B3_VOXEL_INITIAL_CAND_CAP * (int)sizeof( b3VoxelCandManifold ) ),
+			.count = 0,
+			.capacity = B3_VOXEL_INITIAL_CAND_CAP,
+		};
+		b3VoxelCandList genList = {
+			.arena = &loopArena,
+			.items = (b3VoxelCandManifold*)b3Bump( &loopArena, B3_VOXEL_INITIAL_CAND_CAP * (int)sizeof( b3VoxelCandManifold ) ),
+			.count = 0,
+			.capacity = B3_VOXEL_INITIAL_CAND_CAP,
+		};
+
+		b3GatherVoxelHullCandidates( &boxList, terrain, &boxHull.base, xf, B3_SPECULATIVE_DISTANCE, B3_LINEAR_SLOP );
+		b3GatherVoxelHullCandidatesGeneral( &genList, terrain, &boxHull.base, xf, B3_SPECULATIVE_DISTANCE, B3_LINEAR_SLOP );
+
+		ENSURE( boxList.count == genList.count );
+		compared += boxList.count;
+		for ( int i = 0; i < boxList.count; ++i )
+		{
+			const b3VoxelCandManifold* a = boxList.items + i;
+			const b3VoxelCandManifold* b = genList.items + i;
+			ENSURE( a->faceCode == b->faceCode );
+			ENSURE( a->sliceIndex == b->sliceIndex );
+			ENSURE( a->fromHullFace == b->fromHullFace );
+			ENSURE( a->pointCount == b->pointCount );
+			ENSURE( b3Distance( a->normal, b->normal ) < 1.0e-5f );
+			for ( int k = 0; k < a->pointCount; ++k )
+			{
+				ENSURE( b3Distance( a->points[k].point, b->points[k].point ) < 1.0e-4f );
+				ENSURE( fabsf( a->points[k].separation - b->points[k].separation ) < 1.0e-4f );
+				ENSURE( a->points[k].triangleIndex == b->points[k].triangleIndex );
+			}
+		}
+		b3ArenaSync( &loopArena );
+	}
+
+	ENSURE( compared >= 50 );
+	b3DestroyArena( &arena );
+	b3DestroyVoxelData( terrain );
+	return 0;
+}
+
+static int TestThinVoxelSlabToiStopsOnThinRoof( void )
+{
+	b3WorldDef wdef = b3DefaultWorldDef();
+	wdef.gravity = (b3Vec3){ 0.0f, -9.81f, 0.0f };
+	b3WorldId worldId = b3CreateWorld( &wdef );
+
+	// 1-cell (0.10 m) thick static roof at y = [1.0, 1.1].
+	b3VoxelDef roofDef = b3DefaultVoxelDef();
+	roofDef.cellSize = 0.1f;
+	roofDef.cellCountX = 24;
+	roofDef.cellCountY = 1;
+	roofDef.cellCountZ = 24;
+	roofDef.origin = (b3Vec3){ -1.2f, 1.0f, -1.2f };
+	b3VoxelData* roofData = b3CreateVoxelData( &roofDef );
+	b3VoxelData_FillBox( roofData, 0, 0, 0, 24, 1, 24, true );
+
+	b3BodyDef roofBodyDef = b3DefaultBodyDef();
+	b3BodyId roofBody = b3CreateBody( worldId, &roofBodyDef );
+	b3ShapeDef roofShapeDef = b3DefaultShapeDef();
+	b3CreateVoxelShape( roofBody, &roofShapeDef, roofData );
+	b3DestroyVoxelData( roofData );
+
+	// 1-cell (0.10 m) thick dynamic slab (4x1x4 = 16 cells, fillRatio=1.0, minExtent=0.10) dropping at 28 m/s.
+	b3VoxelDef slabDef = b3DefaultVoxelDef();
+	slabDef.cellSize = 0.1f;
+	slabDef.cellCountX = 4;
+	slabDef.cellCountY = 1;
+	slabDef.cellCountZ = 4;
+	slabDef.origin = (b3Vec3){ -0.2f, -0.05f, -0.2f };
+	b3VoxelData* slabData = b3CreateVoxelData( &slabDef );
+	b3VoxelData_FillBox( slabData, 0, 0, 0, 4, 1, 4, true );
+
+	b3BodyDef slabBodyDef = b3DefaultBodyDef();
+	slabBodyDef.type = b3_dynamicBody;
+	slabBodyDef.position = (b3Pos){ 0.0, 1.35, 0.0 };
+	slabBodyDef.linearVelocity = (b3Vec3){ 0.0f, -28.0f, 0.0f };
+	b3BodyId slabBody = b3CreateBody( worldId, &slabBodyDef );
+	b3ShapeDef slabShapeDef = b3DefaultShapeDef();
+	slabShapeDef.density = 2.0f;
+	b3CreateVoxelShape( slabBody, &slabShapeDef, slabData );
+	b3DestroyVoxelData( slabData );
+
+	// Multi-brick 0.6 m L-tree (> 64 cells, minExtent > 0.15 m) must skip thin-slab CCD.
+	b3VoxelDef treeDef = b3DefaultVoxelDef();
+	treeDef.cellSize = 0.1f;
+	treeDef.cellCountX = 12;
+	treeDef.cellCountY = 6;
+	treeDef.cellCountZ = 6;
+	treeDef.origin = (b3Vec3){ -0.6f, -0.3f, -0.3f };
+	b3VoxelData* treeData = b3CreateVoxelData( &treeDef );
+	b3VoxelBox lBoxes[] = {
+		{ 0, 0, 0, 6, 6, 6, 1, 0 },
+		{ 6, 0, 0, 12, 2, 6, 1, 0 },
+	};
+	b3VoxelData_FillBoxes( treeData, lBoxes, 2 );
+
+	b3BodyDef treeBodyDef = b3DefaultBodyDef();
+	treeBodyDef.type = b3_dynamicBody;
+	treeBodyDef.position = (b3Pos){ 0.8, 1.6, 0.0 };
+	treeBodyDef.linearVelocity = (b3Vec3){ 0.0f, -28.0f, 0.0f };
+	b3BodyId treeBody = b3CreateBody( worldId, &treeBodyDef );
+	b3ShapeDef treeShapeDef = b3DefaultShapeDef();
+	treeShapeDef.density = 2.0f;
+	b3CreateVoxelShape( treeBody, &treeShapeDef, treeData );
+	b3DestroyVoxelData( treeData );
+
+	b3World* world = b3GetWorldFromId( worldId );
+	bool slabHadToi = false;
+	bool treeHadToi = false;
+	for ( int step = 0; step < 36; ++step )
+	{
+		b3World_Step( worldId, 1.0f / 72.0f, 4 );
+		b3Body* sb = b3Array_Get( world->bodies, slabBody.index1 - 1 );
+		b3BodySim* sSim = b3GetBodySim( world, sb );
+		if ( sSim->flags & b3_hadTimeOfImpact )
+		{
+			slabHadToi = true;
+		}
+		b3Body* tb = b3Array_Get( world->bodies, treeBody.index1 - 1 );
+		b3BodySim* tSim = b3GetBodySim( world, tb );
+		if ( tSim->flags & b3_hadTimeOfImpact )
+		{
+			treeHadToi = true;
+		}
+
+		// Thin slab bottom (y - 0.05) must never tunnel beneath roof top (1.10) with tolerance.
+		b3Pos sp = b3Body_GetPosition( slabBody );
+		ENSURE( sp.y >= 1.08 );
+	}
+	ENSURE( slabHadToi );
+	ENSURE( !treeHadToi );
+
+	b3DestroyWorld( worldId );
+	return 0;
+}
+
 int VoxelTest( void )
 {
 	RUN_SUBTEST( TestBrickPoolAndHalo );
@@ -2227,5 +2471,7 @@ int VoxelTest( void )
 	RUN_SUBTEST( TestM4AuditFixes );
 	RUN_SUBTEST( TestSurfaceTightAabbAndCrossSlabSeam );
 	RUN_SUBTEST( TestFillBoxesSetCellsSkipAndBuriedQuery );
+	RUN_SUBTEST( TestBoxVsVoxelMatchesGeneralHull );
+	RUN_SUBTEST( TestThinVoxelSlabToiStopsOnThinRoof );
 	return 0;
 }
