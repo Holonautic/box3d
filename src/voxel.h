@@ -225,6 +225,110 @@ static inline bool b3VoxelGetCellInterior( const b3VoxelData* data, int x, int y
 	return ( ( data->bricks[idx].words[lz] >> ( ( ly << 3 ) | lx ) ) & 1ULL ) != 0ULL;
 }
 
+// Single-pass contact candidate check over qBox: tests surfaceBricks and solidBricks together
+// in one loop, falling back to an interior center-cell check only when !surfHit && solidHit
+// (zero directory/brick reads in open air; never treats adjacent halo cells as embedded).
+static inline bool b3VoxelHasContactCandidateInBox( const b3VoxelData* data, b3AABB qBox )
+{
+	if ( data == NULL || data->solidCellCount <= 0 || !b3AABB_Overlaps( qBox, data->tightLocalAABB ) )
+	{
+		return false;
+	}
+	if ( data->surfaceBrickCount == 0 )
+	{
+		return b3VoxelHasMaskInBox( data, data->solidBricks, qBox );
+	}
+
+	float invH = data->invCellSize;
+	int cx0 = (int)floorf( ( qBox.lowerBound.x - data->origin.x ) * invH );
+	int cy0 = (int)floorf( ( qBox.lowerBound.y - data->origin.y ) * invH );
+	int cz0 = (int)floorf( ( qBox.lowerBound.z - data->origin.z ) * invH );
+	int cx1 = (int)floorf( ( qBox.upperBound.x - data->origin.x ) * invH );
+	int cy1 = (int)floorf( ( qBox.upperBound.y - data->origin.y ) * invH );
+	int cz1 = (int)floorf( ( qBox.upperBound.z - data->origin.z ) * invH );
+	if ( cx1 < 0 || cy1 < 0 || cz1 < 0 || cx0 >= data->cellCountX || cy0 >= data->cellCountY || cz0 >= data->cellCountZ )
+	{
+		return false;
+	}
+
+	int bx0 = b3MaxInt( 0, cx0 ) >> 3;
+	int by0 = b3MaxInt( 0, cy0 ) >> 3;
+	int bz0 = b3MaxInt( 0, cz0 ) >> 3;
+	int bx1 = b3MinInt( data->cellCountX - 1, cx1 ) >> 3;
+	int by1 = b3MinInt( data->cellCountY - 1, cy1 ) >> 3;
+	int bz1 = b3MinInt( data->cellCountZ - 1, cz1 ) >> 3;
+
+	uint64_t surfHit = 0ULL;
+	uint64_t solidHit = 0ULL;
+	if ( data->brickCountX == 8 && data->brickCountY == 8 )
+	{
+		uint8_t xRow = (uint8_t)( ( ( 1u << ( bx1 - bx0 + 1 ) ) - 1u ) << bx0 );
+		uint64_t xyMask = 0x0101010101010101ULL * (uint64_t)xRow;
+		int ySpan = by1 - by0 + 1;
+		uint64_t yMask = ( ySpan == 8 ) ? ~0ULL : ( ( ( 1ULL << ( ySpan << 3 ) ) - 1ULL ) << ( by0 << 3 ) );
+		xyMask &= yMask;
+		for ( int bz = bz0; bz <= bz1; ++bz )
+		{
+			surfHit |= data->surfaceBricks[bz] & xyMask;
+			solidHit |= data->solidBricks[bz] & xyMask;
+		}
+	}
+	else if ( data->maskWordCount == 1 )
+	{
+		int xSpan = bx1 - bx0 + 1;
+		uint64_t xMask = ( xSpan == 64 ) ? ~0ULL : ( ( ( 1ULL << xSpan ) - 1ULL ) << bx0 );
+		uint64_t surfW = data->surfaceBricks[0];
+		uint64_t solidW = data->solidBricks[0];
+		for ( int bz = bz0; bz <= bz1; ++bz )
+		{
+			int zBase = bz * data->brickCountY;
+			for ( int by = by0; by <= by1; ++by )
+			{
+				uint64_t rowMask = xMask << ( ( zBase + by ) * data->brickCountX );
+				surfHit |= surfW & rowMask;
+				solidHit |= solidW & rowMask;
+			}
+		}
+	}
+	else
+	{
+		for ( int bz = bz0; bz <= bz1 && surfHit == 0ULL; ++bz )
+		{
+			for ( int by = by0; by <= by1 && surfHit == 0ULL; ++by )
+			{
+				int rowBase = ( bz * data->brickCountY + by ) * data->brickCountX;
+				for ( int bx = bx0; bx <= bx1; ++bx )
+				{
+					int bit = rowBase + bx;
+					if ( b3VoxelBitTest( data->surfaceBricks, bit ) )
+					{
+						surfHit = 1ULL;
+						break;
+					}
+					if ( b3VoxelBitTest( data->solidBricks, bit ) )
+					{
+						solidHit = 1ULL;
+					}
+				}
+			}
+		}
+	}
+
+	if ( surfHit != 0ULL )
+	{
+		return true;
+	}
+	if ( solidHit == 0ULL )
+	{
+		return false;
+	}
+	b3Vec3 c = b3AABB_Center( qBox );
+	int ccx = (int)floorf( ( c.x - data->origin.x ) * invH );
+	int ccy = (int)floorf( ( c.y - data->origin.y ) * invH );
+	int ccz = (int)floorf( ( c.z - data->origin.z ) * invH );
+	return b3VoxelGetCellInterior( data, ccx, ccy, ccz );
+}
+
 // Mask of valid interior cells on XY slice lz inside brick (bx, by, bz).
 static inline uint64_t b3VoxelInteriorSliceMask( const b3VoxelData* data, int bx, int by, int bz, int lz )
 {

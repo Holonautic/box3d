@@ -533,9 +533,23 @@ B3_API bool b3VoxelData_IsShared( const b3VoxelData* data );
 /// Not safe concurrently with readers or other writers on the same b3VoxelData instance.
 B3_API void b3VoxelData_SetCells( b3VoxelData* data, const b3VoxelEdit* edits, int count );
 
+/// Axis-aligned half-open box edit [x0, x1) x [y0, y1) x [z0, z1) for b3VoxelData_FillBoxes.
+typedef struct b3VoxelBox
+{
+	int16_t x0, y0, z0;
+	int16_t x1, y1, z1;
+	uint8_t solid;
+	uint8_t pad;
+} b3VoxelBox;
+
 /// Fill a half-open box [x0, x1) x [y0, y1) x [z0, z1) clamped to [-1, cellCount + 1).
 /// Not safe concurrently with readers or other writers on the same b3VoxelData instance.
 B3_API void b3VoxelData_FillBox( b3VoxelData* data, int x0, int y0, int z0, int x1, int y1, int z1, bool solid );
+
+/// Fill a batch of half-open boxes clamped to [-1, cellCount + 1), refreshing brick flags
+/// and tightLocalAABB once for the entire batch.
+/// Not safe concurrently with readers or other writers on the same b3VoxelData instance.
+B3_API void b3VoxelData_FillBoxes( b3VoxelData* data, const b3VoxelBox* boxes, int count );
 
 /// Query whether cell (x, y, z) is occupied. Accepts halo coordinates [-1..=cellCount];
 /// returns false outside that range. Thread-safe for concurrent reads.

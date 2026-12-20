@@ -828,34 +828,13 @@ bool b3ComputeVoxelManifolds( b3World* world, b3Contact* contact, const b3Shape*
 	const float specDist = enableSpeculative ? B3_SPECULATIVE_DISTANCE : 0.0f;
 	bool validQueryBox = false;
 	b3AABB qBox = b3VoxelQueryBoxForShape( shapeB, xfBtoA, specDist, &validQueryBox );
-	if ( !validQueryBox )
+	if ( !validQueryBox || !b3VoxelHasContactCandidateInBox( shapeA->voxel, qBox ) )
 	{
 		if ( contact->manifoldCount > 0 )
 		{
 			b3ResizeContactManifolds( world, contact, 0 );
 		}
 		return false;
-	}
-	if ( !b3VoxelHasSurfaceInBox( shapeA->voxel, qBox ) )
-	{
-		const b3VoxelData* va = shapeA->voxel;
-		bool centerSolid = false;
-		if ( va != NULL && va->solidCellCount > 0 )
-		{
-			b3Vec3 c = b3AABB_Center( qBox );
-			int ccx = (int)floorf( ( c.x - va->origin.x ) * va->invCellSize );
-			int ccy = (int)floorf( ( c.y - va->origin.y ) * va->invCellSize );
-			int ccz = (int)floorf( ( c.z - va->origin.z ) * va->invCellSize );
-			centerSolid = b3VoxelGetCellHalo( va, ccx, ccy, ccz );
-		}
-		if ( !centerSolid )
-		{
-			if ( contact->manifoldCount > 0 )
-			{
-				b3ResizeContactManifolds( world, contact, 0 );
-			}
-			return false;
-		}
 	}
 
 	b3Arena arena = *parentArena;
@@ -912,21 +891,13 @@ bool b3ComputeVoxelPairManifolds( b3World* world, b3Contact* contact, const b3Sh
 	const float specDist = enableSpeculative ? B3_SPECULATIVE_DISTANCE : 0.0f;
 
 	b3AABB qBox = b3AABB_Inflate( b3AABB_Transform( xfIncToRef, incShape->voxel->tightLocalAABB ), specDist + 1.0e-5f );
-	if ( !b3VoxelHasSurfaceInBox( refShape->voxel, qBox ) )
+	if ( !b3VoxelHasContactCandidateInBox( refShape->voxel, qBox ) )
 	{
-		const b3VoxelData* vr = refShape->voxel;
-		b3Vec3 c = b3AABB_Center( qBox );
-		int ccx = (int)floorf( ( c.x - vr->origin.x ) * vr->invCellSize );
-		int ccy = (int)floorf( ( c.y - vr->origin.y ) * vr->invCellSize );
-		int ccz = (int)floorf( ( c.z - vr->origin.z ) * vr->invCellSize );
-		if ( !b3VoxelGetCellHalo( vr, ccx, ccy, ccz ) )
+		if ( contact->manifoldCount > 0 )
 		{
-			if ( contact->manifoldCount > 0 )
-			{
-				b3ResizeContactManifolds( world, contact, 0 );
-			}
-			return false;
+			b3ResizeContactManifolds( world, contact, 0 );
 		}
+		return false;
 	}
 
 	b3Arena arena = *parentArena;

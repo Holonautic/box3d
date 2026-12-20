@@ -661,7 +661,16 @@ bool b3OverlapVoxel( const b3VoxelData* data, b3Transform shapeTransform, const 
 	b3ShapeProxy localProxy = b3MakeLocalProxy( proxy, shapeTransform, localPoints );
 	b3AABB bounds = b3ComputeProxyAABB( &localProxy );
 
-	if ( !b3AABB_Overlaps( bounds, data->tightLocalAABB ) )
+	float h = data->cellSize;
+	b3AABB gridBox = {
+		data->origin,
+		{
+			data->origin.x + (float)data->cellCountX * h,
+			data->origin.y + (float)data->cellCountY * h,
+			data->origin.z + (float)data->cellCountZ * h,
+		},
+	};
+	if ( !b3AABB_Overlaps( bounds, gridBox ) )
 	{
 		return false;
 	}
@@ -674,7 +683,6 @@ bool b3OverlapVoxel( const b3VoxelData* data, b3Transform shapeTransform, const 
 	}
 	centroid = b3MulSV( 1.0f / (float)localProxy.count, centroid );
 
-	float h = data->cellSize;
 	float invH = data->invCellSize;
 	int cx = (int)floorf( ( centroid.x - data->origin.x ) * invH );
 	int cy = (int)floorf( ( centroid.y - data->origin.y ) * invH );

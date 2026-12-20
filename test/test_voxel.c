@@ -2086,6 +2086,133 @@ static int TestSurfaceTightAabbAndCrossSlabSeam( void )
 	return 0;
 }
 
+static int TestFillBoxesSetCellsSkipAndBuriedQuery( void )
+{
+	// 1. b3VoxelData_FillBoxes batch parity vs per-box b3VoxelData_FillBox (including NULL/0, halos).
+	{
+		b3VoxelData_FillBoxes( NULL, NULL, 0 );
+		b3VoxelDef def = b3DefaultVoxelDef();
+		def.cellSize = 0.1f;
+		def.cellCountX = 32;
+		def.cellCountY = 16;
+		def.cellCountZ = 32;
+		b3VoxelData* batch = b3CreateVoxelData( &def );
+		b3VoxelData* single = b3CreateVoxelData( &def );
+		b3VoxelData_FillBoxes( batch, NULL, 0 );
+
+		const b3VoxelBox boxes[] = {
+			{ 0, 0, 0, 32, 4, 32, 1, 0 },
+			{ 8, 4, 8, 16, 12, 16, 1, 0 },
+			{ -1, 0, -1, 33, 4, 0, 1, 0 },
+			{ 32, 0, 0, 33, 4, 32, 1, 0 },
+			{ 10, 4, 10, 14, 10, 14, 0, 0 },
+			{ 0, 0, 0, 0, 0, 0, 1, 0 },
+		};
+		const int n = (int)( sizeof( boxes ) / sizeof( boxes[0] ) );
+		b3VoxelData_FillBoxes( batch, boxes, n );
+		for ( int i = 0; i < n; ++i )
+		{
+			b3VoxelData_FillBox( single, boxes[i].x0, boxes[i].y0, boxes[i].z0,
+								 boxes[i].x1, boxes[i].y1, boxes[i].z1, boxes[i].solid != 0 );
+		}
+		ENSURE( batch->solidCellCount == single->solidCellCount );
+		ENSURE( batch->surfaceBrickCount == single->surfaceBrickCount );
+		ENSURE( batch->solidBricks[0] == single->solidBricks[0] );
+		ENSURE( batch->surfaceBricks[0] == single->surfaceBricks[0] );
+		ENSURE( fabsf( batch->tightLocalAABB.lowerBound.x - single->tightLocalAABB.lowerBound.x ) < 1.0e-6f );
+		ENSURE( fabsf( batch->tightLocalAABB.lowerBound.y - single->tightLocalAABB.lowerBound.y ) < 1.0e-6f );
+		ENSURE( fabsf( batch->tightLocalAABB.lowerBound.z - single->tightLocalAABB.lowerBound.z ) < 1.0e-6f );
+		ENSURE( fabsf( batch->tightLocalAABB.upperBound.x - single->tightLocalAABB.upperBound.x ) < 1.0e-6f );
+		ENSURE( fabsf( batch->tightLocalAABB.upperBound.y - single->tightLocalAABB.upperBound.y ) < 1.0e-6f );
+		ENSURE( fabsf( batch->tightLocalAABB.upperBound.z - single->tightLocalAABB.upperBound.z ) < 1.0e-6f );
+		b3DestroyVoxelData( batch );
+		b3DestroyVoxelData( single );
+	}
+
+	// 2. Strict-interior SetCells skip vs boundary-adjacent carve exposing inner neighbor.
+	{
+		b3VoxelDef def = b3DefaultVoxelDef();
+		def.cellSize = 0.1f;
+		def.cellCountX = 32;
+		def.cellCountY = 16;
+		def.cellCountZ = 32;
+		b3VoxelData* v = b3CreateVoxelData( &def );
+		const b3VoxelBox init[] = {
+			{ -1, -1, -1, 33, 17, 33, 1, 0 },
+			{ 0, 16, 0, 32, 17, 32, 0, 0 },
+		};
+		b3VoxelData_FillBoxes( v, init, 2 );
+		// Only y=15 plane is exposed: tightLocalAABB.y = [1.5, 1.6].
+		ENSURE( fabsf( v->tightLocalAABB.lowerBound.y - 1.5f ) < 1.0e-5f );
+
+		// Carving strictly buried cell (16, 4, 16) exposes neighbors at y=3..5, expanding minY down to 0.3.
+		b3VoxelEdit deep = { 16, 4, 16, 0, 0 };
+		b3VoxelData_SetCells( v, &deep, 1 );
+		ENSURE( fabsf( v->tightLocalAABB.lowerBound.y - 0.3f ) < 1.0e-5f );
+
+		// Carving (16, 10, 16) lies strictly inside [0..3.2, 0.3..1.6, 0..3.2] (edit-1 >= 0.9 > 0.3).
+		b3VoxelEdit strictIn = { 16, 10, 16, 0, 0 };
+		b3VoxelData_SetCells( v, &strictIn, 1 );
+		ENSURE( fabsf( v->tightLocalAABB.lowerBound.y - 0.3f ) < 1.0e-5f );
+		ENSURE( fabsf( v->tightLocalAABB.upperBound.y - 1.6f ) < 1.0e-5f );
+
+		// Carving (16, 3, 16) is adjacent to y=3 and exposes (16, 2, 16), so lowerBound.y MUST drop to 0.2!
+		b3VoxelEdit edgeAdj = { 16, 3, 16, 0, 0 };
+		b3VoxelData_SetCells( v, &edgeAdj, 1 );
+		ENSURE( fabsf( v->tightLocalAABB.lowerBound.y - 0.2f ) < 1.0e-5f );
+
+		// Re-covering the top halo drops surfaceBrickCount to 0 only after filling carved cells back.
+		b3VoxelEdit restore[] = {
+			{ 16, 4, 16, 1, 0 },
+			{ 16, 10, 16, 1, 0 },
+			{ 16, 3, 16, 1, 0 },
+		};
+		b3VoxelData_SetCells( v, restore, 3 );
+		ENSURE( fabsf( v->tightLocalAABB.lowerBound.y - 1.5f ) < 1.0e-5f );
+		b3VoxelData_FillBox( v, 0, 16, 0, 32, 17, 32, true );
+		ENSURE( v->surfaceBrickCount == 0 );
+		ENSURE( v->tightLocalAABB.lowerBound.y < 1.0e-5f );
+		b3DestroyVoxelData( v );
+	}
+
+	// 3. b3OverlapVoxel and b3ShapeCastVoxel (t=0) detect solid rock beneath a slab's exposed tightLocalAABB.
+	{
+		b3VoxelDef def = b3DefaultVoxelDef();
+		def.cellSize = 0.1f;
+		def.cellCountX = 32;
+		def.cellCountY = 16;
+		def.cellCountZ = 32;
+		b3VoxelData* slab = b3CreateVoxelData( &def );
+		const b3VoxelBox boxes[] = {
+			{ -1, -1, -1, 33, 17, 33, 1, 0 },
+			{ 0, 16, 0, 32, 17, 32, 0, 0 },
+		};
+		b3VoxelData_FillBoxes( slab, boxes, 2 );
+		// Surface tightLocalAABB only covers y = [1.5, 1.6].
+		ENSURE( fabsf( slab->tightLocalAABB.lowerBound.y - 1.5f ) < 1.0e-5f );
+		ENSURE( fabsf( slab->tightLocalAABB.upperBound.y - 1.6f ) < 1.0e-5f );
+
+		b3Vec3 pt = { 1.6f, 0.4f, 1.6f };
+		b3ShapeProxy buriedProxy = { &pt, 1, 0.05f };
+		b3Transform idXf = { b3Vec3_zero, b3Quat_identity };
+		ENSURE( b3OverlapVoxel( slab, idXf, &buriedProxy ) );
+
+		b3ShapeCastInput sc = { { &pt, 1, 0.05f }, { 0.0f, 0.2f, 0.0f }, 1.0f, false };
+		b3CastOutput out = b3ShapeCastVoxel( slab, &sc );
+		ENSURE( out.hit && out.fraction == 0.0f );
+
+		// Air pocket carved strictly underneath tightLocalAABB reports no overlap and no t=0 hit
+		// (sweeping +0.2 m hits the pocket ceiling at y=0.6 with fraction > 0).
+		b3VoxelData_FillBox( slab, 14, 2, 14, 18, 6, 18, false );
+		ENSURE( !b3OverlapVoxel( slab, idXf, &buriedProxy ) );
+		b3CastOutput pocketOut = b3ShapeCastVoxel( slab, &sc );
+		ENSURE( pocketOut.hit && pocketOut.fraction > 0.0f && pocketOut.normal.y < -0.9f );
+		b3DestroyVoxelData( slab );
+	}
+
+	return 0;
+}
+
 int VoxelTest( void )
 {
 	RUN_SUBTEST( TestBrickPoolAndHalo );
@@ -2099,5 +2226,6 @@ int VoxelTest( void )
 	RUN_SUBTEST( TestM4Regressions );
 	RUN_SUBTEST( TestM4AuditFixes );
 	RUN_SUBTEST( TestSurfaceTightAabbAndCrossSlabSeam );
+	RUN_SUBTEST( TestFillBoxesSetCellsSkipAndBuriedQuery );
 	return 0;
 }

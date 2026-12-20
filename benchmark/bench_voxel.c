@@ -133,6 +133,17 @@ static void FillBuriedChunk( DenseChunk* c )
 				DcSet( c, x, y, z, 1u );
 }
 
+static void PushVoxelBox( b3VoxelBox** arr, int* count, int* cap, b3VoxelBox box )
+{
+	if ( *count == *cap )
+	{
+		int ncap = *cap > 0 ? *cap * 2 : 256;
+		*arr = (b3VoxelBox*)realloc( *arr, (size_t)ncap * sizeof( b3VoxelBox ) );
+		*cap = ncap;
+	}
+	( *arr )[( *count )++] = box;
+}
+
 static b3VoxelData* BuildVoxelFromDense( const DenseChunk* c )
 {
 	b3VoxelDef def = b3DefaultVoxelDef();
@@ -142,7 +153,11 @@ static b3VoxelData* BuildVoxelFromDense( const DenseChunk* c )
 	def.cellCountZ = CHUNK_DIM;
 	b3VoxelData* v = b3CreateVoxelData( &def );
 
-	// Bulk-pack 8x8x8 bricks / uniform runs directly via FillBox (mirrors Starworn ChunkBits RLE loader).
+	b3VoxelBox* boxes = NULL;
+	int count = 0;
+	int cap = 0;
+
+	// Bulk-pack 8x8x8 bricks / uniform runs into one b3VoxelData_FillBoxes call.
 	for ( int bz = 0; bz < 8; ++bz )
 	{
 		for ( int by = 0; by < 8; ++by )
@@ -160,7 +175,9 @@ static b3VoxelData* BuildVoxelFromDense( const DenseChunk* c )
 				}
 				if ( sum == 512 )
 				{
-					b3VoxelData_FillBox( v, bx * 8, by * 8, bz * 8, bx * 8 + 8, by * 8 + 8, bz * 8 + 8, true );
+					PushVoxelBox( &boxes, &count, &cap,
+								  (b3VoxelBox){ (int16_t)( bx * 8 ), (int16_t)( by * 8 ), (int16_t)( bz * 8 ),
+												(int16_t)( bx * 8 + 8 ), (int16_t)( by * 8 + 8 ), (int16_t)( bz * 8 + 8 ), 1, 0 } );
 					continue;
 				}
 				for ( int lz = 0; lz < 8; ++lz )
@@ -176,7 +193,9 @@ static b3VoxelData* BuildVoxelFromDense( const DenseChunk* c )
 							if ( !DcGet( c, x, y, z ) ) { ++y; continue; }
 							int y0 = y;
 							while ( y < yEnd && DcGet( c, x, y, z ) ) ++y;
-							b3VoxelData_FillBox( v, x, y0, z, x + 1, y, z + 1, true );
+							PushVoxelBox( &boxes, &count, &cap,
+										  (b3VoxelBox){ (int16_t)x, (int16_t)y0, (int16_t)z,
+														(int16_t)( x + 1 ), (int16_t)y, (int16_t)( z + 1 ), 1, 0 } );
 						}
 					}
 				}
@@ -188,10 +207,17 @@ static b3VoxelData* BuildVoxelFromDense( const DenseChunk* c )
 	{
 		for ( int y = -1; y <= 64; ++y )
 		{
-			if ( DcGet( c, -1, y, z ) ) b3VoxelData_FillBox( v, -1, y, z, 0, y + 1, z + 1, true );
-			if ( DcGet( c, 64, y, z ) ) b3VoxelData_FillBox( v, 64, y, z, 65, y + 1, z + 1, true );
+			if ( DcGet( c, -1, y, z ) )
+				PushVoxelBox( &boxes, &count, &cap, (b3VoxelBox){ -1, (int16_t)y, (int16_t)z, 0, (int16_t)( y + 1 ), (int16_t)( z + 1 ), 1, 0 } );
+			if ( DcGet( c, 64, y, z ) )
+				PushVoxelBox( &boxes, &count, &cap, (b3VoxelBox){ 64, (int16_t)y, (int16_t)z, 65, (int16_t)( y + 1 ), (int16_t)( z + 1 ), 1, 0 } );
 		}
 	}
+	if ( count > 0 )
+	{
+		b3VoxelData_FillBoxes( v, boxes, count );
+	}
+	free( boxes );
 	return v;
 }
 
@@ -1160,12 +1186,12 @@ static void Bench11_WoodlandAwakeRagdoll( void )
 				}
 			}
 		}
-		// One 6x6 cell (0.6m) tree trunk in the slab away from the open clearing.
+		// One 6x6 cell (0.6m) tree trunk in the outer corner slab away from the open meadow quadrants.
 		for ( int y = 6; y < 64; ++y )
 		{
-			for ( int z = 10; z < 16; ++z )
+			for ( int z = 2; z < 8; ++z )
 			{
-				for ( int x = 10; x < 16; ++x )
+				for ( int x = 2; x < 8; ++x )
 				{
 					DcSet( c, x, y, z, 1u );
 				}
@@ -1210,17 +1236,33 @@ static void Bench11_WoodlandAwakeRagdoll( void )
 							def.cellCountY = 16;
 							def.cellCountZ = 32;
 							b3VoxelData* sv = b3CreateVoxelData( &def );
+							b3VoxelBox* boxes = NULL;
+							int bCount = 0;
+							int bCap = 0;
 							bool any = false;
 							for ( int lz = -1; lz <= 32; ++lz )
+							{
 								for ( int ly = -1; ly <= 16; ++ly )
-									for ( int lx = -1; lx <= 32; ++lx )
-										if ( DcGet( chunks + ci, ox + lx, oy + ly, oz + lz ) )
-										{
-											b3VoxelEdit e = { (int16_t)lx, (int16_t)ly, (int16_t)lz, 1, 0 };
-											b3VoxelData_SetCells( sv, &e, 1 );
-											if ( lx >= 0 && lx < 32 && ly >= 0 && ly < 16 && lz >= 0 && lz < 32 )
-												any = true;
-										}
+								{
+									int lx = -1;
+									while ( lx <= 32 )
+									{
+										if ( !DcGet( chunks + ci, ox + lx, oy + ly, oz + lz ) ) { ++lx; continue; }
+										int x0 = lx;
+										while ( lx <= 32 && DcGet( chunks + ci, ox + lx, oy + ly, oz + lz ) ) ++lx;
+										if ( x0 < 32 && lx > 0 && ly >= 0 && ly < 16 && lz >= 0 && lz < 32 )
+											any = true;
+										PushVoxelBox( &boxes, &bCount, &bCap,
+													  (b3VoxelBox){ (int16_t)x0, (int16_t)ly, (int16_t)lz,
+																	(int16_t)lx, (int16_t)( ly + 1 ), (int16_t)( lz + 1 ), 1, 0 } );
+									}
+								}
+							}
+							if ( bCount > 0 )
+							{
+								b3VoxelData_FillBoxes( sv, boxes, bCount );
+							}
+							free( boxes );
 							if ( any && sv->surfaceBrickCount > 0 )
 							{
 								b3CreateVoxelShape( g, &sd, sv );
@@ -1239,10 +1281,16 @@ static void Bench11_WoodlandAwakeRagdoll( void )
 		b3BodyId limbs[24];
 		for ( int i = 0; i < 24; ++i )
 		{
+			int ci = i / 6;
+			int k = i % 6;
+			int cx = ci & 1;
+			int cz = ( ci >> 1 ) & 1;
 			b3BodyDef db = b3DefaultBodyDef();
 			db.type = b3_dynamicBody;
-			db.position = (b3Pos){ 4.5 + ( i % 6 ) * 0.65, 1.2 + ( i / 12 ) * 0.5, 4.5 + ( ( i / 6 ) % 2 ) * 3.8 };
-			db.linearVelocity = (b3Vec3){ BenchRandF( &rng, -0.4f, 0.4f ), 0.0f, BenchRandF( &rng, -0.4f, 0.4f ) };
+			db.position = (b3Pos){ (double)cx * 6.4 + 3.8 + ( k % 3 ) * 0.9,
+								   1.2 + ( k / 3 ) * 0.6,
+								   (double)cz * 6.4 + 4.1 + ( k / 3 ) * 0.9 };
+			db.linearVelocity = (b3Vec3){ BenchRandF( &rng, -0.05f, 0.05f ), 0.0f, BenchRandF( &rng, -0.05f, 0.05f ) };
 			limbs[i] = b3CreateBody( w, &db );
 			b3CreateHullShape( limbs[i], &bsd, &limb.base );
 		}
