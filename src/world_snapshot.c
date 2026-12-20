@@ -868,6 +868,15 @@ static void b3DesShapes( b3SnapReader* r, b3World* world, b3RecReader* rdr )
 					r->ok = false;
 					break;
 				}
+				int64_t maxCells = (int64_t)v->cellCountX * (int64_t)v->cellCountY * (int64_t)v->cellCountZ;
+				if ( solidCellCount < 0 || (int64_t)solidCellCount > maxCells ||
+					 freeHead < 0 || freeHead == 1 || freeHead >= poolCount ||
+					 !b3IsValidVec3( tightLocalAABB.lowerBound ) || !b3IsValidVec3( tightLocalAABB.upperBound ) )
+				{
+					b3DestroyVoxelData( v );
+					r->ok = false;
+					break;
+				}
 				v->solidCellCount = solidCellCount;
 				v->tightLocalAABB = tightLocalAABB;
 				v->brickPoolCount = poolCount;
@@ -876,6 +885,17 @@ static void b3DesShapes( b3SnapReader* r, b3World* world, b3RecReader* rdr )
 				b3SnapR_Bytes( r, v->solidBricks, (size_t)v->maskWordCount * sizeof( uint64_t ) );
 				b3SnapR_Bytes( r, v->surfaceBricks, (size_t)v->maskWordCount * sizeof( uint64_t ) );
 				b3SnapR_Bytes( r, v->bricks, (size_t)poolCount * sizeof( b3VoxelBrick ) );
+				if ( r->ok )
+				{
+					for ( int di = 0; di < dirCount; ++di )
+					{
+						if ( v->directory[di] >= (uint16_t)poolCount )
+						{
+							r->ok = false;
+							break;
+						}
+					}
+				}
 				uint8_t hasMats = 0u;
 				b3SnapR_Bytes( r, &hasMats, 1 );
 				if ( r->ok && hasMats )

@@ -62,7 +62,7 @@ static const uint16_t b3_voxSumX2_8[256] = {
 
 static inline int b3VoxAtomicAdd( int* value, int delta )
 {
-	return b3AtomicFetchAddInt( (b3AtomicInt*)value, delta );
+	return b3AtomicFetchAddIntRaw( value, delta );
 }
 
 static inline int b3VoxDirCount( const b3VoxelData* data )
@@ -72,7 +72,7 @@ static inline int b3VoxDirCount( const b3VoxelData* data )
 
 static inline b3VoxelBrick* b3VoxAllocBricksAligned( int capacity, int* outAlignPad )
 {
-	size_t rawBytes = (size_t)capacity * sizeof( b3VoxelBrick ) + 32u;
+	size_t rawBytes = (size_t)capacity * sizeof( b3VoxelBrick ) + 63u;
 	uint8_t* raw = (uint8_t*)b3Alloc( rawBytes );
 	uintptr_t addr = (uintptr_t)raw;
 	uintptr_t aligned = ( addr + 63u ) & ~(uintptr_t)63u;
@@ -87,7 +87,7 @@ static inline void b3VoxFreeBricksAligned( b3VoxelBrick* bricks, int capacity, i
 		return;
 	}
 	uint8_t* raw = (uint8_t*)bricks - alignPad;
-	b3Free( raw, (size_t)capacity * sizeof( b3VoxelBrick ) + 32u );
+	b3Free( raw, (size_t)capacity * sizeof( b3VoxelBrick ) + 63u );
 }
 
 static inline bool b3VoxIsBrickEmpty( const b3VoxelBrick* b )
@@ -451,7 +451,8 @@ b3VoxelData* b3CreateVoxelData( const b3VoxelDef* def )
 
 	int maskWordCount = ( (int)interiorBricks + 63 ) >> 6;
 	int autoCap = b3MinInt( b3MaxInt( 4, (int)interiorBricks + 2 ), 64 );
-	int poolCap = def->initialBrickCapacity > 0 ? b3MaxInt( 2, def->initialBrickCapacity + 2 ) : autoCap;
+	int reqCap = def->initialBrickCapacity > 0 ? b3MinInt( def->initialBrickCapacity, (int)UINT16_MAX - 2 ) : 0;
+	int poolCap = reqCap > 0 ? b3MaxInt( 2, reqCap + 2 ) : autoCap;
 	if ( poolCap > (int)UINT16_MAX )
 	{
 		poolCap = (int)UINT16_MAX;
@@ -1267,9 +1268,12 @@ b3MassData b3ComputeVoxelMass( const b3VoxelData* data, float density )
 	double meanV = sumV * invN;
 	double meanW = sumW * invN;
 
-	double varXX = b3MaxFloat( 0.0f, (float)( s2 * ( sumUU - sumU * meanU ) ) );
-	double varYY = b3MaxFloat( 0.0f, (float)( s2 * ( sumVV - sumV * meanV ) ) );
-	double varZZ = b3MaxFloat( 0.0f, (float)( s2 * ( sumWW - sumW * meanW ) ) );
+	double rawVarXX = s2 * ( sumUU - sumU * meanU );
+	double rawVarYY = s2 * ( sumVV - sumV * meanV );
+	double rawVarZZ = s2 * ( sumWW - sumW * meanW );
+	double varXX = rawVarXX > 0.0 ? rawVarXX : 0.0;
+	double varYY = rawVarYY > 0.0 ? rawVarYY : 0.0;
+	double varZZ = rawVarZZ > 0.0 ? rawVarZZ : 0.0;
 	double covXY = s2 * ( sumUV - sumU * meanV );
 	double covXZ = s2 * ( sumUW - sumU * meanW );
 	double covYZ = s2 * ( sumVW - sumV * meanW );

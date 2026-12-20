@@ -7,7 +7,9 @@
 #include "box3d/math_functions.h"
 #include "physics_world.h"
 #include "recording.h"
+#include "shape.h"
 #include "test_macros.h"
+#include "voxel.h"
 #include "world_snapshot.h"
 
 #include <math.h>
@@ -759,6 +761,194 @@ static int TestDeterminism( void )
 	return 0;
 }
 
+static bool TestMoverCb( b3ShapeId shapeId, const b3PlaneResult* plane, int count, void* context )
+{
+	B3_UNUSED( shapeId, plane );
+	int* outCount = (int*)context;
+	*outCount += count;
+	return true;
+}
+
+static int TestAuditRegressions( void )
+{
+	// [BLOCKER-2] Non-multiple-of-8 5x5x5 grid with solid +X/+Y/+Z halos must report zero exposed faces on (4,4,4).
+	{
+		b3VoxelDef vdef = b3DefaultVoxelDef();
+		vdef.cellSize = 0.1f;
+		vdef.cellCountX = 5;
+		vdef.cellCountY = 5;
+		vdef.cellCountZ = 5;
+		b3VoxelData* v = b3CreateVoxelData( &vdef );
+		b3VoxelData_FillBox( v, 0, 0, 0, 5, 5, 5, true );
+		b3VoxelData_FillBox( v, 5, 0, 0, 6, 5, 5, true );
+		b3VoxelData_FillBox( v, 0, 5, 0, 5, 6, 5, true );
+		b3VoxelData_FillBox( v, 0, 0, 5, 5, 5, 6, true );
+		ENSURE( b3VoxelData_GetExposedFaces( v, 4, 4, 4 ) == 0u );
+		int dIdx = b3VoxelDirIndex( v, 0, 0, 0 );
+		const b3VoxelBrick* cur = v->bricks + v->directory[dIdx];
+		const b3VoxelBrick* px = v->bricks + v->directory[dIdx + 1];
+		const b3VoxelBrick* nx = v->bricks + v->directory[dIdx - 1];
+		const b3VoxelBrick* py = v->bricks + v->directory[dIdx + v->dirStrideY];
+		const b3VoxelBrick* ny = v->bricks + v->directory[dIdx - v->dirStrideY];
+		const b3VoxelBrick* pz = v->bricks + v->directory[dIdx + v->dirStrideZ];
+		const b3VoxelBrick* nz = v->bricks + v->directory[dIdx - v->dirStrideZ];
+		uint64_t faces[6];
+		b3VoxelSliceExposedMasks( cur, px, nx, py, ny, pz, nz, 4, b3VoxelInteriorSliceMask( v, 0, 0, 0, 4 ), faces );
+		uint64_t bit44 = 1ULL << ( ( 4 << 3 ) | 4 );
+		ENSURE( ( faces[0] & bit44 ) == 0ULL && ( faces[2] & bit44 ) == 0ULL && ( faces[4] & bit44 ) == 0ULL );
+
+		b3Vec3 ptX = { 0.7f, 0.45f, 0.45f };
+		b3Vec3 ptY = { 0.45f, 0.7f, 0.45f };
+		b3ShapeCastInput scx = { { &ptX, 1, 0.05f }, { -0.4f, 0.0f, 0.0f }, 1.0f };
+		b3ShapeCastInput scy = { { &ptY, 1, 0.05f }, { 0.0f, -0.4f, 0.0f }, 1.0f };
+		ENSURE( !b3ShapeCastVoxel( v, &scx ).hit );
+		ENSURE( !b3ShapeCastVoxel( v, &scy ).hit );
+		b3DestroyVoxelData( v );
+	}
+
+	// [BLOCKER-3] Mover keeps floor plane at y == minY and emits push-out plane on deep penetration (dist == 0).
+	{
+		b3WorldDef wdef = b3DefaultWorldDef();
+		b3WorldId w = b3CreateWorld( &wdef );
+		b3VoxelDef vdef = b3DefaultVoxelDef();
+		vdef.cellSize = 0.1f; vdef.cellCountX = 16; vdef.cellCountY = 16; vdef.cellCountZ = 16;
+		b3VoxelData* v = b3CreateVoxelData( &vdef );
+		b3VoxelData_FillBox( v, 0, 0, 0, 16, 8, 16, true );
+		b3BodyDef sb = b3DefaultBodyDef();
+		b3ShapeDef sd = b3DefaultShapeDef();
+		b3CreateVoxelShape( b3CreateBody( w, &sb ), &sd, v );
+		b3DestroyVoxelData( v );
+
+		b3Capsule mover = { { 0.0f, 0.75f, 0.0f }, { 0.0f, 1.75f, 0.0f }, 0.3f };
+		int atMinY = 0;
+		b3World_CollideMoverAbove( w, (b3Pos){ 0.8, 0.0, 0.8 }, &mover, 0.80f, b3DefaultQueryFilter(), TestMoverCb, &atMinY );
+		ENSURE( atMinY >= 1 );
+
+		int embedded = 0;
+		b3World_CollideMoverAbove( w, (b3Pos){ 0.8, 0.0, 0.8 }, &mover, -FLT_MAX, b3DefaultQueryFilter(), TestMoverCb, &embedded );
+		ENSURE( embedded >= 1 );
+		b3DestroyWorld( w );
+	}
+
+	// [WARN-1] Ray starting on upper boundary pointing outward must not falsely report t = 0 hit.
+	// [WARN-2] Shape cast hitting +Y face with overlapping proxy AABB packs cardinal faceCode 2.
+	{
+		b3VoxelDef vdef = b3DefaultVoxelDef();
+		vdef.cellSize = 0.1f; vdef.cellCountX = 8; vdef.cellCountY = 8; vdef.cellCountZ = 8;
+		b3VoxelData* v = b3CreateVoxelData( &vdef );
+		b3VoxelData_FillBox( v, 0, 0, 0, 8, 8, 8, true );
+		b3RayCastInput edgeRay = { { 0.8f, 0.4f, 0.4f }, { 1.0f, 0.0f, 0.0f }, 1.0f };
+		ENSURE( !b3RayCastVoxel( v, &edgeRay ).hit );
+
+		b3Vec3 pts[2] = { { 0.4f, 0.9f, 0.4f }, { 0.4f, 1.1f, 0.4f } };
+		b3ShapeCastInput sc = { { pts, 2, 0.05f }, { 0.0f, -0.3f, 0.0f }, 1.0f };
+		b3CastOutput out = b3ShapeCastVoxel( v, &sc );
+		ENSURE( out.hit );
+		int hx, hy, hz, fc;
+		ENSURE( b3UnpackVoxelHit( v, out.triangleIndex, &hx, &hy, &hz, &fc ) );
+		ENSURE( fc == b3_voxelFacePosY );
+		b3DestroyVoxelData( v );
+	}
+
+	// [WARN-3] Carving a sleeping dynamic voxel body with updateBodyMass = false still wakes it.
+	{
+		b3WorldDef wdef = b3DefaultWorldDef();
+		wdef.gravity = (b3Vec3){ 0.0f, -9.81f, 0.0f };
+		b3WorldId w = b3CreateWorld( &wdef );
+		b3ShapeDef sd = b3DefaultShapeDef();
+		b3VoxelDef fdef = b3DefaultVoxelDef();
+		fdef.cellSize = 0.1f; fdef.cellCountX = 16; fdef.cellCountY = 8; fdef.cellCountZ = 16;
+		b3VoxelData* fv = b3CreateVoxelData( &fdef );
+		b3VoxelData_FillBox( fv, 0, 0, 0, 16, 4, 16, true );
+		b3BodyDef sb = b3DefaultBodyDef();
+		b3CreateVoxelShape( b3CreateBody( w, &sb ), &sd, fv );
+		b3DestroyVoxelData( fv );
+
+		b3VoxelDef ddef = b3DefaultVoxelDef();
+		ddef.cellSize = 0.1f; ddef.cellCountX = 8; ddef.cellCountY = 8; ddef.cellCountZ = 8;
+		b3VoxelData* dv = b3CreateVoxelData( &ddef );
+		b3VoxelData_FillBox( dv, 0, 0, 0, 4, 8, 4, true );
+		b3BodyDef db = b3DefaultBodyDef();
+		db.type = b3_dynamicBody;
+		db.position = (b3Pos){ 0.6, 0.4, 0.6 };
+		b3ShapeDef dsd = b3DefaultShapeDef();
+		dsd.density = 1.0f;
+		b3BodyId b = b3CreateBody( w, &db );
+		b3ShapeId ds = b3CreateVoxelShape( b, &dsd, dv );
+		b3DestroyVoxelData( dv );
+		for ( int s = 0; s < 300; ++s ) b3World_Step( w, 1.0f / 60.0f, 4 );
+		ENSURE( !b3Body_IsAwake( b ) );
+
+		b3VoxelEdit edits[64];
+		int en = 0;
+		for ( int y = 0; y < 4; ++y )
+			for ( int z = 0; z < 4; ++z )
+				for ( int x = 0; x < 4; ++x )
+					edits[en++] = (b3VoxelEdit){ (int16_t)x, (int16_t)y, (int16_t)z, 0, 0 };
+		ENSURE( b3VoxelShape_SetCells( ds, edits, en, false ) );
+		ENSURE( b3Body_IsAwake( b ) );
+		b3DestroyWorld( w );
+	}
+
+	// [WARN-4] Embedded dynamic voxel inside BRICK_FULL voxel emits an escape contact manifold.
+	{
+		b3WorldDef wdef = b3DefaultWorldDef();
+		b3WorldId w = b3CreateWorld( &wdef );
+		b3ShapeDef sd = b3DefaultShapeDef();
+		b3VoxelDef bigDef = b3DefaultVoxelDef();
+		bigDef.cellSize = 0.1f; bigDef.cellCountX = 32; bigDef.cellCountY = 32; bigDef.cellCountZ = 32;
+		b3VoxelData* big = b3CreateVoxelData( &bigDef );
+		b3VoxelData_FillBox( big, 0, 0, 0, 32, 32, 32, true );
+		b3BodyDef sb = b3DefaultBodyDef();
+		b3CreateVoxelShape( b3CreateBody( w, &sb ), &sd, big );
+		b3DestroyVoxelData( big );
+
+		b3VoxelDef smDef = b3DefaultVoxelDef();
+		smDef.cellSize = 0.1f; smDef.cellCountX = 4; smDef.cellCountY = 4; smDef.cellCountZ = 4;
+		b3VoxelData* sm = b3CreateVoxelData( &smDef );
+		b3VoxelData_FillBox( sm, 0, 0, 0, 4, 4, 4, true );
+		b3BodyDef db = b3DefaultBodyDef();
+		db.type = b3_dynamicBody;
+		db.position = (b3Pos){ 1.4, 1.4, 1.4 };
+		b3ShapeDef dsd = b3DefaultShapeDef(); dsd.density = 1.0f;
+		b3BodyId b = b3CreateBody( w, &db );
+		b3CreateVoxelShape( b, &dsd, sm );
+		b3DestroyVoxelData( sm );
+		b3World_Step( w, 1.0f / 60.0f, 4 );
+		b3ContactData cd[4];
+		int cc = b3Body_GetContactData( b, cd, 4 );
+		ENSURE( cc >= 1 && cd[0].manifoldCount >= 1 );
+		b3DestroyWorld( w );
+	}
+
+	// [WARN-8] Sphere center embedded inside solid cell while adjacent to a wall still ejects.
+	{
+		b3VoxelDef vdef = b3DefaultVoxelDef();
+		vdef.cellSize = 0.1f; vdef.cellCountX = 16; vdef.cellCountY = 16; vdef.cellCountZ = 16;
+		b3VoxelData* v = b3CreateVoxelData( &vdef );
+		b3VoxelData_FillBox( v, 0, 0, 0, 16, 8, 16, true );
+		b3Shape sphShape = { 0 };
+		sphShape.type = b3_sphereShape;
+		sphShape.sphere = (b3Sphere){ { 0.0f, 0.0f, 0.0f }, 0.25f };
+		b3Manifold m[B3_MAX_MANIFOLDS];
+		b3Transform xf = { { 0.8f, 0.72f, 0.8f }, b3Quat_identity };
+		int mc = b3CollideVoxelAndShape( m, B3_MAX_MANIFOLDS, v, &sphShape, xf, true );
+		ENSURE( mc >= 1 );
+		bool foundDeep = false;
+		for ( int i = 0; i < mc; ++i )
+		{
+			if ( m[i].points[0].separation < -0.25f )
+			{
+				foundDeep = true;
+			}
+		}
+		ENSURE( foundDeep );
+		b3DestroyVoxelData( v );
+	}
+
+	return 0;
+}
+
 int VoxelTest( void )
 {
 	RUN_SUBTEST( TestBrickPoolAndHalo );
@@ -768,5 +958,6 @@ int VoxelTest( void )
 	RUN_SUBTEST( TestSetCellsSelectiveWakeAndCOW );
 	RUN_SUBTEST( TestMoverPreSolveAndDynamic );
 	RUN_SUBTEST( TestDeterminism );
+	RUN_SUBTEST( TestAuditRegressions );
 	return 0;
 }

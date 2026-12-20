@@ -144,6 +144,30 @@ static inline void b3AtomicStoreU32Raw( uint32_t* a, uint32_t value )
 #endif
 }
 
+static inline int b3AtomicLoadIntRaw( const int* a )
+{
+#if defined( _MSC_VER ) && !defined( __clang__ )
+	int value = __iso_volatile_load32( (const volatile __int32*)a );
+	_ReadWriteBarrier();
+	return value;
+#elif defined( __GNUC__ ) || defined( __clang__ )
+	return __atomic_load_n( a, __ATOMIC_SEQ_CST );
+#else
+#error "Unsupported platform"
+#endif
+}
+
+static inline int b3AtomicFetchAddIntRaw( int* a, int increment )
+{
+#if defined( _MSC_VER )
+	return (int)_InterlockedExchangeAdd( (long*)a, (long)increment );
+#elif defined( __GNUC__ ) || defined( __clang__ )
+	return __atomic_fetch_add( a, increment, __ATOMIC_SEQ_CST );
+#else
+#error "Unsupported platform"
+#endif
+}
+
 static inline uint32_t b3AtomicFetchOrU32( uint32_t* a, uint32_t mask )
 {
 #if defined( _MSC_VER )

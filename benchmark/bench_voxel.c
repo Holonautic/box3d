@@ -700,10 +700,7 @@ static void Bench4_CapsuleMover( void )
 				b3World_CollideMoverAbove( w, pos[i], &cap, -0.1f, b3DefaultQueryFilter(), BenchMoverCb, &ctx );
 				planeSum[mode] += ctx.totalEmitted;
 				b3SolvePlanes( (b3Vec3){ 0.05f, -0.02f, 0.02f }, ctx.planes, ctx.count );
-				b3Vec3 pt = { 0.0f, 0.8f, 0.0f };
-				b3ShapeProxy sp = { &pt, 1, 0.3f };
-				b3World_CastRayClosest( w, pos[i], (b3Vec3){ 0.0f, -2.0f, 0.0f }, b3DefaultQueryFilter() );
-				B3_UNUSED( sp );
+				b3World_CastMover( w, pos[i], &cap, (b3Vec3){ 0.0f, -0.5f, 0.0f }, b3DefaultQueryFilter(), NULL, NULL );
 			}
 		}
 		moverMs[mode] = (double)b3GetMilliseconds( t0 );
@@ -835,6 +832,17 @@ static void Bench6And7_Edits( void )
 		b3ShapeDef sd = b3DefaultShapeDef();
 		MeshChunk mc = CreateMeshChunkInWorld( w, flat, b3Pos_zero, &sd );
 
+		b3BoxHull mbox = b3MakeBoxHull( 0.2f, 0.2f, 0.2f );
+		for ( int i = 0; i < 8; ++i )
+		{
+			b3BodyDef db = b3DefaultBodyDef();
+			db.type = b3_dynamicBody;
+			db.position = (b3Pos){ 1.6 + i * 0.4, 1.0, 2.0 };
+			b3BodyId b = b3CreateBody( w, &db );
+			b3CreateHullShape( b, &sd, &mbox.base );
+		}
+		b3World_Step( w, 1.0f / 60.0f, 4 );
+
 		uint64_t t0 = b3GetTicks();
 		for ( int i = 0; i < 100; ++i )
 		{
@@ -843,9 +851,13 @@ static void Bench6And7_Edits( void )
 			DcSet( flat, x, 7, z, 0u );
 			int px = x / PIECE_DIM, py = 7 / PIECE_DIM, pz = z / PIECE_DIM;
 			b3MeshData* nm = CookPiece16( flat, px, py, pz );
-			int idx = pz * 16 + py * 4 + px; // approx slot lookup by linear scan
-			B3_UNUSED( idx );
-			b3Shape_SetMesh( mc.shapes[0], nm, b3Vec3_one );
+			int slot = 0;
+			int cur = 0;
+			for ( int sz = 0; sz < PIECES_PER_AXIS; ++sz )
+				for ( int sy = 0; sy < 1; ++sy )
+					for ( int sx = 0; sx < PIECES_PER_AXIS; ++sx, ++cur )
+						if ( sx == px && sy == py && sz == pz ) slot = cur;
+			b3Shape_SetMesh( mc.shapes[slot], nm, b3Vec3_one );
 			b3DestroyMesh( nm );
 		}
 		digUs[0] = ( (double)b3GetMilliseconds( t0 ) * 1000.0 ) / 100.0;
@@ -1029,7 +1041,7 @@ static void Bench9_ChunkInitAndRam( void )
 	b3WorldDef wd = b3DefaultWorldDef();
 	b3WorldId wm = b3CreateWorld( &wd );
 	b3ShapeDef sd = b3DefaultShapeDef();
-	int64_t mBytes0 = b3World_GetCounters( wm ).byteCount;
+	int64_t mBytes0 = b3GetByteCount();
 	uint64_t tm0 = b3GetTicks();
 	MeshChunk* mcs = (MeshChunk*)calloc( 300, sizeof( MeshChunk ) );
 	int mcCount = 0;
@@ -1043,14 +1055,14 @@ static void Bench9_ChunkInitAndRam( void )
 		mcs[mcCount++] = CreateMeshChunkInWorld( wm, surface, (b3Pos){ ( i % 10 ) * 8.0, 0.0, 32.0 + ( i / 10 ) * 8.0 }, &sd );
 	}
 	double meshMs500 = (double)b3GetMilliseconds( tm0 ) * 10.0;
-	int64_t meshRam500 = ( b3World_GetCounters( wm ).byteCount - mBytes0 ) * 10;
+	int64_t meshRam500 = ( b3GetByteCount() - mBytes0 ) * 10;
 	b3DestroyWorld( wm );
 	for ( int i = 0; i < mcCount; ++i ) DestroyMeshChunk( mcs + i );
 	free( mcs );
 
 	// Exact 500 voxel chunks (200 air = 0 shapes, 120 buried, 180 surface).
 	b3WorldId wv = b3CreateWorld( &wd );
-	int64_t vBytes0 = b3World_GetCounters( wv ).byteCount;
+	int64_t vBytes0 = b3GetByteCount();
 	uint64_t tv0 = b3GetTicks();
 	for ( int i = 0; i < 120; ++i )
 	{
@@ -1071,7 +1083,7 @@ static void Bench9_ChunkInitAndRam( void )
 		b3DestroyVoxelData( v );
 	}
 	double voxMs500 = (double)b3GetMilliseconds( tv0 );
-	int64_t voxRam500 = b3World_GetCounters( wv ).byteCount - vBytes0;
+	int64_t voxRam500 = b3GetByteCount() - vBytes0;
 	b3DestroyWorld( wv );
 
 	free( buried );

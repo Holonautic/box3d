@@ -32,6 +32,18 @@ enum b3VoxelFaceCode
 	b3_voxelFaceCornerOrInterior = 7,
 };
 
+static inline int b3VoxelFaceCodeFromNormal( b3Vec3 n )
+{
+	if ( n.x >= 0.999f ) return b3_voxelFacePosX;
+	if ( n.x <= -0.999f ) return b3_voxelFaceNegX;
+	if ( n.y >= 0.999f ) return b3_voxelFacePosY;
+	if ( n.y <= -0.999f ) return b3_voxelFaceNegY;
+	if ( n.z >= 0.999f ) return b3_voxelFacePosZ;
+	if ( n.z <= -0.999f ) return b3_voxelFaceNegZ;
+	int axes = ( b3AbsFloat( n.x ) > 1.0e-3f ) + ( b3AbsFloat( n.y ) > 1.0e-3f ) + ( b3AbsFloat( n.z ) > 1.0e-3f );
+	return axes >= 3 ? b3_voxelFaceCornerOrInterior : b3_voxelFaceConvexEdge;
+}
+
 #define B3_VOXEL_MASK_POS_X 0x01u
 #define B3_VOXEL_MASK_NEG_X 0x02u
 #define B3_VOXEL_MASK_POS_Y 0x04u
@@ -152,7 +164,8 @@ static inline void b3VoxelSliceExposedMasks( const b3VoxelBrick* cur, const b3Vo
 											 const b3VoxelBrick* py, const b3VoxelBrick* ny, const b3VoxelBrick* pz,
 											 const b3VoxelBrick* nz, int lz, uint64_t interiorMask, uint64_t outFaces[6] )
 {
-	uint64_t c = cur->words[lz] & interiorMask;
+	uint64_t raw = cur->words[lz];
+	uint64_t c = raw & interiorMask;
 	if ( c == 0ULL )
 	{
 		outFaces[0] = 0ULL;
@@ -164,10 +177,10 @@ static inline void b3VoxelSliceExposedMasks( const b3VoxelBrick* cur, const b3Vo
 		return;
 	}
 
-	uint64_t n_px = ( ( c & 0xFEFEFEFEFEFEFEFEULL ) >> 1 ) | ( ( px->words[lz] & 0x0101010101010101ULL ) << 7 );
-	uint64_t n_nx = ( ( c & 0x7F7F7F7F7F7F7F7FULL ) << 1 ) | ( ( nx->words[lz] & 0x8080808080808080ULL ) >> 7 );
-	uint64_t n_py = ( c >> 8 ) | ( ( py->words[lz] & 0x00000000000000FFULL ) << 56 );
-	uint64_t n_ny = ( c << 8 ) | ( ( ny->words[lz] & 0xFF00000000000000ULL ) >> 56 );
+	uint64_t n_px = ( ( raw & 0xFEFEFEFEFEFEFEFEULL ) >> 1 ) | ( ( px->words[lz] & 0x0101010101010101ULL ) << 7 );
+	uint64_t n_nx = ( ( raw & 0x7F7F7F7F7F7F7F7FULL ) << 1 ) | ( ( nx->words[lz] & 0x8080808080808080ULL ) >> 7 );
+	uint64_t n_py = ( raw >> 8 ) | ( ( py->words[lz] & 0x00000000000000FFULL ) << 56 );
+	uint64_t n_ny = ( raw << 8 ) | ( ( ny->words[lz] & 0xFF00000000000000ULL ) >> 56 );
 	uint64_t n_pz = ( lz < 7 ) ? cur->words[lz + 1] : pz->words[0];
 	uint64_t n_nz = ( lz > 0 ) ? cur->words[lz - 1] : nz->words[7];
 
@@ -183,16 +196,17 @@ static inline uint64_t b3VoxelSliceAnyExposed( const b3VoxelBrick* cur, const b3
 											   const b3VoxelBrick* py, const b3VoxelBrick* ny, const b3VoxelBrick* pz,
 											   const b3VoxelBrick* nz, int lz, uint64_t interiorMask )
 {
-	uint64_t c = cur->words[lz] & interiorMask;
+	uint64_t raw = cur->words[lz];
+	uint64_t c = raw & interiorMask;
 	if ( c == 0ULL )
 	{
 		return 0ULL;
 	}
 
-	uint64_t n_px = ( ( c & 0xFEFEFEFEFEFEFEFEULL ) >> 1 ) | ( ( px->words[lz] & 0x0101010101010101ULL ) << 7 );
-	uint64_t n_nx = ( ( c & 0x7F7F7F7F7F7F7F7FULL ) << 1 ) | ( ( nx->words[lz] & 0x8080808080808080ULL ) >> 7 );
-	uint64_t n_py = ( c >> 8 ) | ( ( py->words[lz] & 0x00000000000000FFULL ) << 56 );
-	uint64_t n_ny = ( c << 8 ) | ( ( ny->words[lz] & 0xFF00000000000000ULL ) >> 56 );
+	uint64_t n_px = ( ( raw & 0xFEFEFEFEFEFEFEFEULL ) >> 1 ) | ( ( px->words[lz] & 0x0101010101010101ULL ) << 7 );
+	uint64_t n_nx = ( ( raw & 0x7F7F7F7F7F7F7F7FULL ) << 1 ) | ( ( nx->words[lz] & 0x8080808080808080ULL ) >> 7 );
+	uint64_t n_py = ( raw >> 8 ) | ( ( py->words[lz] & 0x00000000000000FFULL ) << 56 );
+	uint64_t n_ny = ( raw << 8 ) | ( ( ny->words[lz] & 0xFF00000000000000ULL ) >> 56 );
 	uint64_t n_pz = ( lz < 7 ) ? cur->words[lz + 1] : pz->words[0];
 	uint64_t n_nz = ( lz > 0 ) ? cur->words[lz - 1] : nz->words[7];
 

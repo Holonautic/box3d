@@ -434,21 +434,32 @@ b3CastOutput b3RayCastVoxel( const b3VoxelData* data, const b3RayCastInput* inpu
 	}
 
 	b3Vec3 pStart = b3MulAdd( o, tEnter, d );
-	int ix = b3ClampInt( (int)floorf( pStart.x ), 0, data->cellCountX - 1 );
-	int iy = b3ClampInt( (int)floorf( pStart.y ), 0, data->cellCountY - 1 );
-	int iz = b3ClampInt( (int)floorf( pStart.z ), 0, data->cellCountZ - 1 );
+	int origIx = (int)floorf( o.x );
+	int origIy = (int)floorf( o.y );
+	int origIz = (int)floorf( o.z );
+	bool origInGrid = (unsigned)origIx < (unsigned)data->cellCountX &&
+					  (unsigned)origIy < (unsigned)data->cellCountY &&
+					  (unsigned)origIz < (unsigned)data->cellCountZ;
 
-	// Exact t = 0 solid interior start.
-	if ( tEnter == 0.0f && b3VoxelGetCellInterior( data, ix, iy, iz ) )
+	// Exact t = 0 solid interior start (test unclamped origin so upper grid border never falsely hits).
+	if ( tEnter == 0.0f && origInGrid && b3VoxelGetCellInterior( data, origIx, origIy, origIz ) )
 	{
 		output.hit = true;
 		output.fraction = 0.0f;
 		output.point = input->origin;
 		output.normal = b3MulSV( -1.0f / sqrtf( dLenSq ), d );
-		output.triangleIndex = b3PackVoxelHit( data, ix, iy, iz, b3_voxelFaceCornerOrInterior );
-		output.materialIndex = (int)b3VoxelGetBrickMaterial( data, b3VoxelDirIndex( data, ix >> 3, iy >> 3, iz >> 3 ) );
+		output.triangleIndex = b3PackVoxelHit( data, origIx, origIy, origIz, b3_voxelFaceCornerOrInterior );
+		output.materialIndex = (int)b3VoxelGetBrickMaterial( data, b3VoxelDirIndex( data, origIx >> 3, origIy >> 3, origIz >> 3 ) );
 		return output;
 	}
+	if ( tEnter == tExit && tEnter == 0.0f && !origInGrid )
+	{
+		return output;
+	}
+
+	int ix = b3ClampInt( (int)floorf( pStart.x ), 0, data->cellCountX - 1 );
+	int iy = b3ClampInt( (int)floorf( pStart.y ), 0, data->cellCountY - 1 );
+	int iz = b3ClampInt( (int)floorf( pStart.z ), 0, data->cellCountZ - 1 );
 
 	int bx = ix >> 3;
 	int by = iy >> 3;
@@ -864,120 +875,189 @@ b3CastOutput b3ShapeCastVoxel( const b3VoxelData* data, const b3ShapeCastInput* 
 		return best;
 	}
 
-	int bx0 = b3MaxInt( 0, (int)floorf( ( sweptBounds.lowerBound.x - data->origin.x ) * invH ) >> 3 );
-	int by0 = b3MaxInt( 0, (int)floorf( ( sweptBounds.lowerBound.y - data->origin.y ) * invH ) >> 3 );
-	int bz0 = b3MaxInt( 0, (int)floorf( ( sweptBounds.lowerBound.z - data->origin.z ) * invH ) >> 3 );
-	int bx1 = b3MinInt( data->brickCountX - 1, (int)floorf( ( sweptBounds.upperBound.x - data->origin.x ) * invH ) >> 3 );
-	int by1 = b3MinInt( data->brickCountY - 1, (int)floorf( ( sweptBounds.upperBound.y - data->origin.y ) * invH ) >> 3 );
-	int bz1 = b3MinInt( data->brickCountZ - 1, (int)floorf( ( sweptBounds.upperBound.z - data->origin.z ) * invH ) >> 3 );
-
-	for ( int bz = bz0; bz <= bz1; ++bz )
+	int lo[3] = {
+		b3MaxInt( 0, (int)floorf( ( sweptBounds.lowerBound.x - data->origin.x ) * invH ) ),
+		b3MaxInt( 0, (int)floorf( ( sweptBounds.lowerBound.y - data->origin.y ) * invH ) ),
+		b3MaxInt( 0, (int)floorf( ( sweptBounds.lowerBound.z - data->origin.z ) * invH ) ),
+	};
+	int hi[3] = {
+		b3MinInt( data->cellCountX - 1, (int)floorf( ( sweptBounds.upperBound.x - data->origin.x ) * invH ) ),
+		b3MinInt( data->cellCountY - 1, (int)floorf( ( sweptBounds.upperBound.y - data->origin.y ) * invH ) ),
+		b3MinInt( data->cellCountZ - 1, (int)floorf( ( sweptBounds.upperBound.z - data->origin.z ) * invH ) ),
+	};
+	if ( lo[0] > hi[0] || lo[1] > hi[1] || lo[2] > hi[2] )
 	{
-		int oz = bz << 3;
-		for ( int by = by0; by <= by1; ++by )
+		return best;
+	}
+
+	uint64_t activeSlices[6];
+	if ( !b3VoxelActiveFaceSlices( data, lo, hi, activeSlices ) )
+	{
+		// Check whether the swept region lies completely inside a BRICK_FULL interior brick.
+		int bx0 = lo[0] >> 3, by0 = lo[1] >> 3, bz0 = lo[2] >> 3;
+		int bx1 = hi[0] >> 3, by1 = hi[1] >> 3, bz1 = hi[2] >> 3;
+		for ( int bz = bz0; bz <= bz1; ++bz )
 		{
-			int oy = by << 3;
-			for ( int bx = bx0; bx <= bx1; ++bx )
+			for ( int by = by0; by <= by1; ++by )
 			{
-				if ( !b3VoxelBitTest( data->solidBricks, b3VoxelBrickBitIndex( data, bx, by, bz ) ) )
+				for ( int bx = bx0; bx <= bx1; ++bx )
 				{
-					continue;
-				}
-				int ox = bx << 3;
-				b3AABB brickBox = {
-					{ data->origin.x + (float)ox * h, data->origin.y + (float)oy * h, data->origin.z + (float)oz * h },
-					{ data->origin.x + (float)b3MinInt( ox + 8, data->cellCountX ) * h,
-					  data->origin.y + (float)b3MinInt( oy + 8, data->cellCountY ) * h,
-					  data->origin.z + (float)b3MinInt( oz + 8, data->cellCountZ ) * h },
-				};
-				b3AABB expBrick = { b3Sub( brickBox.lowerBound, pExtents ), b3Add( brickBox.upperBound, pExtents ) };
-				float tBrick = 0.0f;
-				int fBrick = 0;
-				if ( !b3VoxSlabSegmentHit( expBrick, pCenter, input->translation, maxFraction, &tBrick, &fBrick ) )
-				{
-					continue;
-				}
-				if ( best.hit && tBrick >= maxFraction )
-				{
-					continue;
-				}
-
-				int dIdx = b3VoxelDirIndex( data, bx, by, bz );
-				uint16_t bIdx = data->directory[dIdx];
-				bool fullInterior = ( ox + 8 <= data->cellCountX ) && ( oy + 8 <= data->cellCountY ) &&
-									( oz + 8 <= data->cellCountZ );
-				if ( bIdx == B3_VOXEL_BRICK_FULL && fullInterior )
-				{
-					b3CastOutput cand = { 0 };
-					if ( b3VoxCastProxyAtBox( &input->proxy, input->translation, maxFraction, brickBox, &cand ) )
+					int dIdx = b3VoxelDirIndex( data, bx, by, bz );
+					if ( data->directory[dIdx] == B3_VOXEL_BRICK_FULL )
 					{
-						maxFraction = cand.fraction;
-						best = cand;
-						int hx = b3ClampInt( (int)floorf( ( cand.point.x - data->origin.x ) * invH ), ox, ox + 7 );
-						int hy = b3ClampInt( (int)floorf( ( cand.point.y - data->origin.y ) * invH ), oy, oy + 7 );
-						int hz = b3ClampInt( (int)floorf( ( cand.point.z - data->origin.z ) * invH ), oz, oz + 7 );
-						best.triangleIndex = b3PackVoxelHit( data, hx, hy, hz, fBrick );
-						best.materialIndex = (int)b3VoxelGetBrickMaterial( data, dIdx );
-					}
-					continue;
-				}
-
-				if ( !b3VoxelBitTest( data->surfaceBricks, b3VoxelBrickBitIndex( data, bx, by, bz ) ) )
-				{
-					continue;
-				}
-
-				const b3VoxelBrick* cur = data->bricks + bIdx;
-				const b3VoxelBrick* px = data->bricks + data->directory[dIdx + 1];
-				const b3VoxelBrick* nx = data->bricks + data->directory[dIdx - 1];
-				const b3VoxelBrick* py = data->bricks + data->directory[dIdx + data->dirStrideY];
-				const b3VoxelBrick* ny = data->bricks + data->directory[dIdx - data->dirStrideY];
-				const b3VoxelBrick* pz = data->bricks + data->directory[dIdx + data->dirStrideZ];
-				const b3VoxelBrick* nz = data->bricks + data->directory[dIdx - data->dirStrideZ];
-
-				for ( int lz = 0; lz < 8; ++lz )
-				{
-					int gz = oz + lz;
-					if ( gz >= data->cellCountZ )
-					{
-						break;
-					}
-					uint64_t im = fullInterior ? ~0ULL : b3VoxelInteriorSliceMask( data, bx, by, bz, lz );
-					uint64_t faces[6];
-					b3VoxelSliceExposedMasks( cur, px, nx, py, ny, pz, nz, lz, im, faces );
-					uint64_t mask = 0ULL;
-					if ( oppMask & B3_VOXEL_MASK_POS_X ) mask |= faces[0];
-					if ( oppMask & B3_VOXEL_MASK_NEG_X ) mask |= faces[1];
-					if ( oppMask & B3_VOXEL_MASK_POS_Y ) mask |= faces[2];
-					if ( oppMask & B3_VOXEL_MASK_NEG_Y ) mask |= faces[3];
-					if ( oppMask & B3_VOXEL_MASK_POS_Z ) mask |= faces[4];
-					if ( oppMask & B3_VOXEL_MASK_NEG_Z ) mask |= faces[5];
-
-					while ( mask != 0ULL )
-					{
-						int bit = (int)b3CTZ64( mask );
-						mask &= mask - 1ULL;
-						int gx = ox + ( bit & 7 );
-						int gy = oy + ( bit >> 3 );
-						b3AABB cellBox = {
-							{ data->origin.x + (float)gx * h, data->origin.y + (float)gy * h, data->origin.z + (float)gz * h },
-							{ data->origin.x + (float)( gx + 1 ) * h, data->origin.y + (float)( gy + 1 ) * h,
-							  data->origin.z + (float)( gz + 1 ) * h },
+						int ox = bx << 3, oy = by << 3, oz = bz << 3;
+						b3AABB brickBox = {
+							{ data->origin.x + (float)ox * h, data->origin.y + (float)oy * h, data->origin.z + (float)oz * h },
+							{ data->origin.x + (float)b3MinInt( ox + 8, data->cellCountX ) * h,
+							  data->origin.y + (float)b3MinInt( oy + 8, data->cellCountY ) * h,
+							  data->origin.z + (float)b3MinInt( oz + 8, data->cellCountZ ) * h },
 						};
-						b3AABB expCell = { b3Sub( cellBox.lowerBound, pExtents ), b3Add( cellBox.upperBound, pExtents ) };
-						float tCell = 0.0f;
-						int fCell = 0;
-						if ( !b3VoxSlabSegmentHit( expCell, pCenter, input->translation, maxFraction, &tCell, &fCell ) )
-						{
-							continue;
-						}
 						b3CastOutput cand = { 0 };
-						if ( b3VoxCastProxyAtBox( &input->proxy, input->translation, maxFraction, cellBox, &cand ) )
+						if ( b3VoxCastProxyAtBox( &input->proxy, input->translation, maxFraction, brickBox, &cand ) )
 						{
 							maxFraction = cand.fraction;
 							best = cand;
-							best.triangleIndex = b3PackVoxelHit( data, gx, gy, gz, fCell );
+							int hx = b3ClampInt( (int)floorf( ( cand.point.x - data->origin.x ) * invH ), ox, b3MinInt( ox + 7, data->cellCountX - 1 ) );
+							int hy = b3ClampInt( (int)floorf( ( cand.point.y - data->origin.y ) * invH ), oy, b3MinInt( oy + 7, data->cellCountY - 1 ) );
+							int hz = b3ClampInt( (int)floorf( ( cand.point.z - data->origin.z ) * invH ), oz, b3MinInt( oz + 7, data->cellCountZ - 1 ) );
+							int hitFace = cand.fraction > 0.0f ? b3VoxelFaceCodeFromNormal( cand.normal ) : b3_voxelFaceCornerOrInterior;
+							best.triangleIndex = b3PackVoxelHit( data, hx, hy, hz, hitFace );
 							best.materialIndex = (int)b3VoxelGetBrickMaterial( data, dIdx );
+						}
+					}
+				}
+			}
+		}
+		return best;
+	}
+
+	// Test coalesced 1-cell-thick exposed face slabs front-to-back along each opposing direction.
+	for ( int d = 0; d < 6; ++d )
+	{
+		if ( ( oppMask & ( 1u << d ) ) == 0u || activeSlices[d] == 0ULL )
+		{
+			continue;
+		}
+		int wAxis = d >> 1;
+		int wSign = ( ( d & 1 ) == 0 ) ? 1 : -1;
+		int uAxis = ( wAxis == 0 ) ? 1 : 0;
+		int vAxis = ( wAxis == 2 ) ? 1 : 2;
+		int w0 = lo[wAxis], w1 = hi[wAxis];
+		int u0All = lo[uAxis], u1All = hi[uAxis];
+		int v0All = lo[vAxis], v1All = hi[vAxis];
+		float origW = wAxis == 0 ? data->origin.x : ( wAxis == 1 ? data->origin.y : data->origin.z );
+		float origU = uAxis == 0 ? data->origin.x : ( uAxis == 1 ? data->origin.y : data->origin.z );
+		float origV = vAxis == 0 ? data->origin.x : ( vAxis == 1 ? data->origin.y : data->origin.z );
+		bool useBits = ( w1 - w0 ) < 64;
+		uint64_t wBits = activeSlices[d];
+
+		// Iterate front-to-back: for wSign > 0 (+face, motion < 0), scan high->low w.
+		int wStart = ( wSign > 0 ) ? w1 : w0;
+		int wEnd = ( wSign > 0 ) ? ( w0 - 1 ) : ( w1 + 1 );
+		int wStep = ( wSign > 0 ) ? -1 : 1;
+
+		for ( int w = wStart; w != wEnd; w += wStep )
+		{
+			if ( useBits )
+			{
+				if ( wBits == 0ULL )
+				{
+					break;
+				}
+				if ( wSign > 0 )
+				{
+					uint32_t hi = (uint32_t)( wBits >> 32 );
+					int clz = hi != 0u ? (int)b3CLZ32( hi ) : ( 32 + (int)b3CLZ32( (uint32_t)wBits ) );
+					int bit = 63 - clz;
+					wBits &= ~( 1ULL << bit );
+					w = w0 + bit;
+					if ( w < w0 ) break;
+				}
+				else
+				{
+					int bit = (int)b3CTZ64( wBits );
+					wBits &= wBits - 1ULL;
+					w = w0 + bit;
+					if ( w > w1 ) break;
+				}
+			}
+
+			float wLo = origW + (float)w * h;
+			float wHi = origW + (float)( w + 1 ) * h;
+			for ( int vTile = v0All; vTile <= v1All; vTile += 32 )
+			{
+				int vEndTile = b3MinInt( v1All, vTile + 31 );
+				int vLen = vEndTile - vTile + 1;
+				for ( int uTile = u0All; uTile <= u1All; uTile += 32 )
+				{
+					int uEndTile = b3MinInt( u1All, uTile + 31 );
+					int uLen = uEndTile - uTile + 1;
+					uint32_t mask[32];
+					if ( !b3VoxelFillFaceTileMask( data, wAxis, wSign, uAxis, vAxis, w, uTile, uLen, vTile, vLen, mask ) )
+					{
+						continue;
+					}
+
+					for ( int dv = 0; dv < vLen; ++dv )
+					{
+						while ( mask[dv] != 0u )
+						{
+							int du0 = (int)b3CTZ32( mask[dv] );
+							uint32_t shifted = mask[dv] >> du0;
+							int runLen = ( shifted == 0xFFFFFFFFu ) ? ( 32 - du0 ) : (int)b3CTZ32( ~shifted );
+							uint32_t runMask = ( runLen == 32 ) ? 0xFFFFFFFFu : ( ( ( 1u << runLen ) - 1u ) << du0 );
+							int dv1 = dv + 1;
+							while ( dv1 < vLen && ( mask[dv1] & runMask ) == runMask )
+							{
+								mask[dv1] &= ~runMask;
+								++dv1;
+							}
+							mask[dv] &= ~runMask;
+
+							float uMin = origU + (float)( uTile + du0 ) * h;
+							float uMax = origU + (float)( uTile + du0 + runLen ) * h;
+							float vMin = origV + (float)( vTile + dv ) * h;
+							float vMax = origV + (float)( vTile + dv1 ) * h;
+
+							b3AABB slab = { b3Vec3_zero, b3Vec3_zero };
+							if ( wAxis == 0 ) { slab.lowerBound.x = wLo; slab.upperBound.x = wHi; }
+							else if ( wAxis == 1 ) { slab.lowerBound.y = wLo; slab.upperBound.y = wHi; }
+							else { slab.lowerBound.z = wLo; slab.upperBound.z = wHi; }
+							if ( uAxis == 0 ) { slab.lowerBound.x = uMin; slab.upperBound.x = uMax; }
+							else if ( uAxis == 1 ) { slab.lowerBound.y = uMin; slab.upperBound.y = uMax; }
+							else { slab.lowerBound.z = uMin; slab.upperBound.z = uMax; }
+							if ( vAxis == 0 ) { slab.lowerBound.x = vMin; slab.upperBound.x = vMax; }
+							else if ( vAxis == 1 ) { slab.lowerBound.y = vMin; slab.upperBound.y = vMax; }
+							else { slab.lowerBound.z = vMin; slab.upperBound.z = vMax; }
+
+							b3AABB expSlab = { b3Sub( slab.lowerBound, pExtents ), b3Add( slab.upperBound, pExtents ) };
+							float tSlab = 0.0f;
+							int fSlab = d;
+							if ( !b3VoxSlabSegmentHit( expSlab, pCenter, input->translation, maxFraction, &tSlab, &fSlab ) )
+							{
+								continue;
+							}
+							if ( best.hit && tSlab >= maxFraction )
+							{
+								continue;
+							}
+
+							b3CastOutput cand = { 0 };
+							if ( b3VoxCastProxyAtBox( &input->proxy, input->translation, maxFraction, slab, &cand ) )
+							{
+								maxFraction = cand.fraction;
+								best = cand;
+								int hitC[3];
+								hitC[wAxis] = w;
+								float pu = uAxis == 0 ? cand.point.x : ( uAxis == 1 ? cand.point.y : cand.point.z );
+								float pv = vAxis == 0 ? cand.point.x : ( vAxis == 1 ? cand.point.y : cand.point.z );
+								hitC[uAxis] = b3ClampInt( (int)floorf( ( pu - origU ) * invH ), uTile + du0, uTile + du0 + runLen - 1 );
+								hitC[vAxis] = b3ClampInt( (int)floorf( ( pv - origV ) * invH ), vTile + dv, vTile + dv1 - 1 );
+								int hitFace = cand.fraction > 0.0f ? b3VoxelFaceCodeFromNormal( cand.normal ) : fSlab;
+								int dIdx = b3VoxelDirIndex( data, hitC[0] >> 3, hitC[1] >> 3, hitC[2] >> 3 );
+								best.triangleIndex = b3PackVoxelHit( data, hitC[0], hitC[1], hitC[2], hitFace );
+								best.materialIndex = (int)b3VoxelGetBrickMaterial( data, dIdx );
+							}
 						}
 					}
 				}

@@ -40,12 +40,12 @@ static void b3GatherVoxelPairCandidates( b3VoxelCandList* out, const b3VoxelData
 	float invHB = dataB->invCellSize;
 	float invHA = dataA->invCellSize;
 
-	int bx0 = b3MaxInt( 0, (int)floorf( ( boundsAInB.lowerBound.x - dataB->origin.x ) * invHB ) >> 3 );
-	int by0 = b3MaxInt( 0, (int)floorf( ( boundsAInB.lowerBound.y - dataB->origin.y ) * invHB ) >> 3 );
-	int bz0 = b3MaxInt( 0, (int)floorf( ( boundsAInB.lowerBound.z - dataB->origin.z ) * invHB ) >> 3 );
-	int bx1 = b3MinInt( dataB->brickCountX - 1, (int)floorf( ( boundsAInB.upperBound.x - dataB->origin.x ) * invHB ) >> 3 );
-	int by1 = b3MinInt( dataB->brickCountY - 1, (int)floorf( ( boundsAInB.upperBound.y - dataB->origin.y ) * invHB ) >> 3 );
-	int bz1 = b3MinInt( dataB->brickCountZ - 1, (int)floorf( ( boundsAInB.upperBound.z - dataB->origin.z ) * invHB ) >> 3 );
+	int bx0 = b3MaxInt( 0, b3VoxelFloorDiv8( (int)floorf( ( boundsAInB.lowerBound.x - dataB->origin.x ) * invHB ) ) );
+	int by0 = b3MaxInt( 0, b3VoxelFloorDiv8( (int)floorf( ( boundsAInB.lowerBound.y - dataB->origin.y ) * invHB ) ) );
+	int bz0 = b3MaxInt( 0, b3VoxelFloorDiv8( (int)floorf( ( boundsAInB.lowerBound.z - dataB->origin.z ) * invHB ) ) );
+	int bx1 = b3MinInt( dataB->brickCountX - 1, b3VoxelFloorDiv8( (int)floorf( ( boundsAInB.upperBound.x - dataB->origin.x ) * invHB ) ) );
+	int by1 = b3MinInt( dataB->brickCountY - 1, b3VoxelFloorDiv8( (int)floorf( ( boundsAInB.upperBound.y - dataB->origin.y ) * invHB ) ) );
+	int bz1 = b3MinInt( dataB->brickCountZ - 1, b3VoxelFloorDiv8( (int)floorf( ( boundsAInB.upperBound.z - dataB->origin.z ) * invHB ) ) );
 
 	for ( int bz = bz0; bz <= bz1; ++bz )
 	{
@@ -70,12 +70,12 @@ static void b3GatherVoxelPairCandidates( b3VoxelCandList* out, const b3VoxelData
 				brickInA.lowerBound = b3Sub( brickInA.lowerBound, sVec );
 				brickInA.upperBound = b3Add( brickInA.upperBound, sVec );
 
-				int abx0 = b3MaxInt( 0, (int)floorf( ( brickInA.lowerBound.x - dataA->origin.x ) * invHA ) >> 3 );
-				int aby0 = b3MaxInt( 0, (int)floorf( ( brickInA.lowerBound.y - dataA->origin.y ) * invHA ) >> 3 );
-				int abz0 = b3MaxInt( 0, (int)floorf( ( brickInA.lowerBound.z - dataA->origin.z ) * invHA ) >> 3 );
-				int abx1 = b3MinInt( dataA->brickCountX - 1, (int)floorf( ( brickInA.upperBound.x - dataA->origin.x ) * invHA ) >> 3 );
-				int aby1 = b3MinInt( dataA->brickCountY - 1, (int)floorf( ( brickInA.upperBound.y - dataA->origin.y ) * invHA ) >> 3 );
-				int abz1 = b3MinInt( dataA->brickCountZ - 1, (int)floorf( ( brickInA.upperBound.z - dataA->origin.z ) * invHA ) >> 3 );
+				int abx0 = b3MaxInt( 0, b3VoxelFloorDiv8( (int)floorf( ( brickInA.lowerBound.x - dataA->origin.x ) * invHA ) ) );
+				int aby0 = b3MaxInt( 0, b3VoxelFloorDiv8( (int)floorf( ( brickInA.lowerBound.y - dataA->origin.y ) * invHA ) ) );
+				int abz0 = b3MaxInt( 0, b3VoxelFloorDiv8( (int)floorf( ( brickInA.lowerBound.z - dataA->origin.z ) * invHA ) ) );
+				int abx1 = b3MinInt( dataA->brickCountX - 1, b3VoxelFloorDiv8( (int)floorf( ( brickInA.upperBound.x - dataA->origin.x ) * invHA ) ) );
+				int aby1 = b3MinInt( dataA->brickCountY - 1, b3VoxelFloorDiv8( (int)floorf( ( brickInA.upperBound.y - dataA->origin.y ) * invHA ) ) );
+				int abz1 = b3MinInt( dataA->brickCountZ - 1, b3VoxelFloorDiv8( (int)floorf( ( brickInA.upperBound.z - dataA->origin.z ) * invHA ) ) );
 				bool hitsA = false;
 				for ( int abz = abz0; abz <= abz1 && !hitsA; ++abz )
 				{
@@ -170,12 +170,39 @@ static int b3FinalizeVoxelClusters( b3Manifold* outManifolds, int maxManifolds, 
 
 	b3VoxelCandManifold* items = cands->items;
 
+	// Fast path for the common single-candidate contact (skips #212 and clustering allocations).
+	if ( count == 1 )
+	{
+		const b3VoxelCandManifold* cm = items;
+		if ( cm->pointCount <= 0 )
+		{
+			return 0;
+		}
+		b3Manifold* dst = outManifolds;
+		*dst = (b3Manifold){ 0 };
+		dst->normal = cm->normal;
+		dst->pointCount = cm->pointCount;
+		for ( int k = 0; k < cm->pointCount; ++k )
+		{
+			const b3LocalManifoldPoint* src = cm->points + k;
+			b3ManifoldPoint* mp = dst->points + k;
+			mp->anchorA = src->point;
+			mp->anchorB = src->point;
+			mp->separation = src->separation;
+			mp->featureId = b3VoxMakeFeatureId( (int)cm->faceCode, cm->sliceIndex, src->pair );
+			mp->triangleIndex = src->triangleIndex;
+		}
+		return 1;
+	}
+
 	// #212 resting-hull-face sub-plane cull.
 	if ( hullB != NULL )
 	{
 		float cosSqTol = 1.0f - B3_VOXEL_NEIGHBOR_TOL * B3_VOXEL_NEIGHBOR_TOL;
 		const b3VoxelCandManifold* resting = NULL;
-		for ( int i = 0; i < count && resting == NULL; ++i )
+		float bestRestSep = FLT_MAX;
+		int bestRestPts = 0;
+		for ( int i = 0; i < count; ++i )
 		{
 			const b3VoxelCandManifold* cm = items + i;
 			if ( cm->pointCount > 0 && cm->faceCode < 6 )
@@ -183,7 +210,22 @@ static int b3FinalizeVoxelClusters( b3Manifold* outManifolds, int maxManifolds, 
 				float c = b3Dot( cm->normal, cm->planeNormal );
 				if ( c > 0.0f && c * c >= cosSqTol )
 				{
-					resting = cm;
+					float mSep = FLT_MAX;
+					for ( int k = 0; k < cm->pointCount; ++k )
+					{
+						if ( cm->points[k].separation < mSep )
+						{
+							mSep = cm->points[k].separation;
+						}
+					}
+					if ( mSep <= linearSlop &&
+						 ( resting == NULL || cm->pointCount > bestRestPts ||
+						   ( cm->pointCount == bestRestPts && mSep < bestRestSep ) ) )
+					{
+						resting = cm;
+						bestRestSep = mSep;
+						bestRestPts = cm->pointCount;
+					}
 				}
 			}
 		}
@@ -231,7 +273,7 @@ static int b3FinalizeVoxelClusters( b3Manifold* outManifolds, int maxManifolds, 
 	typedef struct b3VoxCluster
 	{
 		b3Vec3 normal;
-		float planeOffset;
+		b3Vec3 refPoint;
 		int sliceIndex;
 		uint8_t faceCode;
 		int pointCount;
@@ -260,7 +302,7 @@ static int b3FinalizeVoxelClusters( b3Manifold* outManifolds, int maxManifolds, 
 		for ( int j = 0; j < clusterCount; ++j )
 		{
 			if ( b3Dot( clusters[j].normal, cm->normal ) > B3_VOXEL_CLUSTER_DOT &&
-				 b3AbsFloat( clusters[j].planeOffset - cm->planeOffset ) <= planeTol )
+				 b3AbsFloat( b3Dot( clusters[j].normal, b3Sub( cm->points[0].point, clusters[j].refPoint ) ) ) <= planeTol )
 			{
 				found = j;
 				break;
@@ -279,7 +321,7 @@ static int b3FinalizeVoxelClusters( b3Manifold* outManifolds, int maxManifolds, 
 		{
 			b3VoxCluster* cl = clusters + clusterCount;
 			cl->normal = cm->normal;
-			cl->planeOffset = cm->planeOffset;
+			cl->refPoint = cm->points[0].point;
 			cl->sliceIndex = cm->sliceIndex;
 			cl->faceCode = cm->faceCode;
 			cl->pointCount = 0;
@@ -568,13 +610,19 @@ static bool b3CommitVoxelContact( b3World* world, b3Contact* contact, const b3Sh
 	const b3SurfaceMaterial* matVoxel = voxelIsA ? matsA : matsB;
 	const b3SurfaceMaterial* matOther = voxelIsA ? matsB : matsA;
 	int voxelMatCount = voxelIsA ? shapeA->materialCount : shapeB->materialCount;
+	const b3Shape* otherShape = voxelIsA ? shapeB : shapeA;
+	int otherMatCount = otherShape->materialCount;
+	const b3VoxelData* otherVoxel = ( otherShape->type == b3_voxelShape ) ? otherShape->voxel : NULL;
 	b3Vec3 tangentVoxel = b3Vec3_zero;
+	b3Vec3 tangentOther = matOther[0].tangentVelocity;
 
 	if ( voxelMatCount > 1 && voxelData->brickMaterials != NULL )
 	{
 		float friction = 0.0f;
 		float restitution = 0.0f;
 		float samples = 0.0f;
+		b3Vec3 sumTanOther = b3Vec3_zero;
+		b3Transform xfRefToOther = b3InvMulWorldTransforms( xfOther, xfRef );
 		for ( int i = 0; i < manifoldCount; ++i )
 		{
 			for ( int k = 0; k < manifolds[i].pointCount; ++k )
@@ -587,11 +635,21 @@ static bool b3CommitVoxelContact( b3World* world, b3Contact* contact, const b3Sh
 				}
 				mi = b3ClampInt( mi, 0, voxelMatCount - 1 );
 				b3SurfaceMaterial mv = matVoxel[mi];
-				friction += world->frictionCallback( mv.friction, mv.userMaterialId, matOther[0].friction,
-													 matOther[0].userMaterialId );
-				restitution += world->restitutionCallback( mv.restitution, mv.userMaterialId, matOther[0].restitution,
-														   matOther[0].userMaterialId );
+				b3SurfaceMaterial mo = matOther[0];
+				if ( otherVoxel != NULL && otherMatCount > 1 && otherVoxel->brickMaterials != NULL )
+				{
+					b3Vec3 localPtRef = b3InvRotateVector( xfRef.q, voxelIsA ? manifolds[i].points[k].anchorA : manifolds[i].points[k].anchorB );
+					b3Vec3 localPtOther = b3TransformPoint( xfRefToOther, localPtRef );
+					int ox = b3ClampInt( (int)floorf( ( localPtOther.x - otherVoxel->origin.x ) * otherVoxel->invCellSize ), 0, otherVoxel->cellCountX - 1 );
+					int oy = b3ClampInt( (int)floorf( ( localPtOther.y - otherVoxel->origin.y ) * otherVoxel->invCellSize ), 0, otherVoxel->cellCountY - 1 );
+					int oz = b3ClampInt( (int)floorf( ( localPtOther.z - otherVoxel->origin.z ) * otherVoxel->invCellSize ), 0, otherVoxel->cellCountZ - 1 );
+					int oi = (int)otherVoxel->brickMaterials[b3VoxelDirIndex( otherVoxel, ox >> 3, oy >> 3, oz >> 3 )];
+					mo = matOther[b3ClampInt( oi, 0, otherMatCount - 1 )];
+				}
+				friction += world->frictionCallback( mv.friction, mv.userMaterialId, mo.friction, mo.userMaterialId );
+				restitution += world->restitutionCallback( mv.restitution, mv.userMaterialId, mo.restitution, mo.userMaterialId );
 				tangentVoxel = b3Add( tangentVoxel, mv.tangentVelocity );
+				sumTanOther = b3Add( sumTanOther, mo.tangentVelocity );
 				samples += 1.0f;
 			}
 		}
@@ -599,6 +657,7 @@ static bool b3CommitVoxelContact( b3World* world, b3Contact* contact, const b3Sh
 		contact->friction = friction * invS;
 		contact->restitution = restitution * invS;
 		tangentVoxel = b3MulSV( invS, tangentVoxel );
+		tangentOther = b3MulSV( invS, sumTanOther );
 	}
 	else
 	{
@@ -610,7 +669,7 @@ static bool b3CommitVoxelContact( b3World* world, b3Contact* contact, const b3Sh
 	}
 
 	b3Vec3 tvRef = b3RotateVector( xfRef.q, tangentVoxel );
-	b3Vec3 tvOther = b3RotateVector( xfOther.q, matOther[0].tangentVelocity );
+	b3Vec3 tvOther = b3RotateVector( xfOther.q, tangentOther );
 	contact->tangentVelocity = voxelIsA ? b3Sub( tvRef, tvOther ) : b3Sub( tvOther, tvRef );
 	contact->rollingResistance = matOther[0].rollingResistance * radiusB;
 
@@ -681,8 +740,21 @@ static int b3CollideVoxelInternal( b3Manifold* outManifolds, int maxManifolds, c
 
 	int count = b3FinalizeVoxelClusters( outManifolds, maxManifolds, &cands, hullB, xfBtoA, linearSlop, arena );
 
-	// Solid interior containment fallback: eject bodies embedded inside solid bricks.
-	if ( count == 0 )
+	// Solid interior containment fallback: eject bodies embedded inside solid bricks
+	// (including spheres whose center is embedded even if touching an adjacent wall).
+	bool sphereEmbedded = false;
+	if ( shapeB->type == b3_sphereShape )
+	{
+		b3Vec3 cA = b3TransformPoint( xfBtoA, shapeB->sphere.center );
+		int sx = (int)floorf( ( cA.x - data->origin.x ) * data->invCellSize );
+		int sy = (int)floorf( ( cA.y - data->origin.y ) * data->invCellSize );
+		int sz = (int)floorf( ( cA.z - data->origin.z ) * data->invCellSize );
+		sphereEmbedded = (unsigned)sx < (unsigned)data->cellCountX &&
+						 (unsigned)sy < (unsigned)data->cellCountY &&
+						 (unsigned)sz < (unsigned)data->cellCountZ &&
+						 b3VoxelGetCellInterior( data, sx, sy, sz );
+	}
+	if ( count == 0 || sphereEmbedded )
 	{
 		b3Vec3 centerInA = b3TransformPoint( xfBtoA, b3GetShapeCentroid( shapeB ) );
 		b3Vec3 escN;
@@ -762,6 +834,31 @@ bool b3ComputeVoxelPairManifolds( b3World* world, b3Contact* contact, const b3Sh
 	b3Manifold localManifolds[B3_MAX_MANIFOLDS];
 	int count = b3FinalizeVoxelClusters( localManifolds, B3_MAX_MANIFOLDS, &cands, NULL, xfIncToRef, linearSlop, &arena );
 
+	// Solid interior containment fallback when a smaller voxel grid is embedded inside a BRICK_FULL region.
+	if ( count == 0 )
+	{
+		b3Vec3 centerInRef = b3TransformPoint( xfIncToRef, b3AABB_Center( incShape->voxel->tightLocalAABB ) );
+		b3Vec3 escN;
+		float escDist;
+		int ex, ey, ez;
+		if ( b3VoxelFindEscape( refShape->voxel, centerInRef, &escN, &escDist, &ex, &ey, &ez ) )
+		{
+			b3Vec3 incExt = b3AABB_Extents( incShape->voxel->tightLocalAABB );
+			float rInc = b3MinFloat( incExt.x, b3MinFloat( incExt.y, incExt.z ) );
+			b3Manifold* m = localManifolds;
+			*m = (b3Manifold){ 0 };
+			m->normal = escN;
+			m->pointCount = 1;
+			m->points[0].anchorA = b3MulAdd( centerInRef, escDist, escN );
+			m->points[0].anchorB = m->points[0].anchorA;
+			m->points[0].separation = -( escDist + rInc );
+			m->points[0].featureId = b3VoxMakeFeatureId( b3_voxelFaceCornerOrInterior, ( ex + ey + ez ) & 0x1FFF,
+														 b3FeaturePair_single );
+			m->points[0].triangleIndex = b3PackVoxelHit( refShape->voxel, ex, ey, ez, b3_voxelFaceCornerOrInterior );
+			count = 1;
+		}
+	}
+
 	return b3CommitVoxelContact( world, contact, shapeA, transformA, shapeB, transformB, localManifolds, count,
 								 !swapped, swapped, refShape->voxel, incShape->voxel->cellSize * 0.5f );
 }
@@ -782,12 +879,14 @@ int b3CollideVoxelAndShape( b3Manifold* manifolds, int capacity, const b3VoxelDa
 
 static inline float b3VoxVecAxisQ( b3Vec3 v, int axis )
 {
-	return ( &v.x )[axis];
+	return axis == 0 ? v.x : ( axis == 1 ? v.y : v.z );
 }
 
 static inline void b3VoxSetVecAxisQ( b3Vec3* v, int axis, float val )
 {
-	( &v->x )[axis] = val;
+	if ( axis == 0 ) v->x = val;
+	else if ( axis == 1 ) v->y = val;
+	else v->z = val;
 }
 
 static float b3VoxSegmentToRect( b3Vec3 p1, b3Vec3 p2, int wAxis, int uAxis, int vAxis, float wPlane,
@@ -927,15 +1026,8 @@ int b3CollideMoverAndVoxelAbove( b3PlaneResult* planes, int capacity, const b3Vo
 
 	if ( minY > -FLT_MAX )
 	{
-		float minYF = ( minY - data->origin.y ) * invH;
-		if ( minYF > (float)iy0 )
-		{
-			int minCellY = (int)floorf( minYF );
-			if ( minCellY > iy0 )
-			{
-				iy0 = minCellY;
-			}
-		}
+		int minCellY = (int)ceilf( ( minY - 1.0e-4f - data->origin.y ) * invH ) - 1;
+		iy0 = b3MaxInt( iy0, minCellY );
 	}
 	if ( ix0 > ix1 || iy0 > iy1 || iz0 > iz1 )
 	{
@@ -979,10 +1071,10 @@ int b3CollideMoverAndVoxelAbove( b3PlaneResult* planes, int capacity, const b3Vo
 				w = w0 + bit;
 				if ( w > w1 ) break;
 			}
-			float planeCoord = ( &data->origin.x )[wAxis] + (float)( w + ( wSign > 0 ? 1 : 0 ) ) * h;
+			float planeCoord = b3VoxVecAxisQ( data->origin, wAxis ) + (float)( w + ( wSign > 0 ? 1 : 0 ) ) * h;
 			// Cull faces whose plane is behind both capsule centers (backside) or beyond radius.
-			float c1w = ( &mover->center1.x )[wAxis];
-			float c2w = ( &mover->center2.x )[wAxis];
+			float c1w = b3VoxVecAxisQ( mover->center1, wAxis );
+			float c2w = b3VoxVecAxisQ( mover->center2, wAxis );
 			float minDistW = b3MinFloat( ( c1w - planeCoord ) * (float)wSign, ( c2w - planeCoord ) * (float)wSign );
 			if ( minDistW > radius )
 			{
@@ -1024,10 +1116,10 @@ int b3CollideMoverAndVoxelAbove( b3PlaneResult* planes, int capacity, const b3Vo
 							}
 							mask[dv] &= ~runMask;
 
-							float u0 = ( &data->origin.x )[uAxis] + (float)( uTile + du0 ) * h;
-							float u1 = ( &data->origin.x )[uAxis] + (float)( uTile + du0 + runLen ) * h;
-							float v0 = ( &data->origin.x )[vAxis] + (float)( vTile + dv ) * h;
-							float v1 = ( &data->origin.x )[vAxis] + (float)( vTile + dv1 ) * h;
+							float u0 = b3VoxVecAxisQ( data->origin, uAxis ) + (float)( uTile + du0 ) * h;
+							float u1 = b3VoxVecAxisQ( data->origin, uAxis ) + (float)( uTile + du0 + runLen ) * h;
+							float v0 = b3VoxVecAxisQ( data->origin, vAxis ) + (float)( vTile + dv ) * h;
+							float v1 = b3VoxVecAxisQ( data->origin, vAxis ) + (float)( vTile + dv1 ) * h;
 
 							float rMaxY = ( wAxis == 1 ) ? planeCoord : ( ( uAxis == 1 ) ? u1 : v1 );
 							if ( rMaxY < minY - 1.0e-4f )
@@ -1038,27 +1130,43 @@ int b3CollideMoverAndVoxelAbove( b3PlaneResult* planes, int capacity, const b3Vo
 							b3Vec3 segPt, boxPt;
 							float dist = b3VoxSegmentToRect( mover->center1, mover->center2, wAxis, uAxis, vAxis, planeCoord,
 															 u0, u1, v0, v1, &segPt, &boxPt );
-							if ( dist == 0.0f || dist > radius )
+							if ( dist > radius )
 							{
 								continue;
 							}
 
-							b3Vec3 delta = b3Sub( segPt, boxPt );
-							b3Vec3 normal = b3MulSV( 1.0f / dist, delta );
+							b3Vec3 delta;
+							b3Vec3 normal;
+							float offset;
+							if ( dist <= 1.0e-6f )
+							{
+								normal = b3_voxelFaceNormals[d];
+								delta = b3Vec3_zero;
+								float d1 = b3Dot( mover->center1, normal );
+								float d2 = b3Dot( mover->center2, normal );
+								float pen = b3Dot( boxPt, normal ) - b3MinFloat( d1, d2 );
+								offset = radius + b3MaxFloat( 0.0f, pen );
+							}
+							else
+							{
+								delta = b3Sub( segPt, boxPt );
+								normal = b3MulSV( 1.0f / dist, delta );
+								offset = radius - dist;
+							}
 
 							int hitC[3];
 							hitC[wAxis] = w;
-							hitC[uAxis] = b3ClampInt( (int)floorf( ( ( &boxPt.x )[uAxis] - ( &data->origin.x )[uAxis] ) * invH ),
+							hitC[uAxis] = b3ClampInt( (int)floorf( ( b3VoxVecAxisQ( boxPt, uAxis ) - b3VoxVecAxisQ( data->origin, uAxis ) ) * invH ),
 													  uTile + du0, uTile + du0 + runLen - 1 );
-							hitC[vAxis] = b3ClampInt( (int)floorf( ( ( &boxPt.x )[vAxis] - ( &data->origin.x )[vAxis] ) * invH ),
+							hitC[vAxis] = b3ClampInt( (int)floorf( ( b3VoxVecAxisQ( boxPt, vAxis ) - b3VoxVecAxisQ( data->origin, vAxis ) ) * invH ),
 													  vTile + dv, vTile + dv1 - 1 );
 
 							int sVec[3] = { 0, 0, 0 };
 							sVec[wAxis] = wSign;
-							if ( ( &delta.x )[uAxis] > 1.0e-5f ) sVec[uAxis] = 1;
-							else if ( ( &delta.x )[uAxis] < -1.0e-5f ) sVec[uAxis] = -1;
-							if ( ( &delta.x )[vAxis] > 1.0e-5f ) sVec[vAxis] = 1;
-							else if ( ( &delta.x )[vAxis] < -1.0e-5f ) sVec[vAxis] = -1;
+							if ( b3VoxVecAxisQ( delta, uAxis ) > 1.0e-5f ) sVec[uAxis] = 1;
+							else if ( b3VoxVecAxisQ( delta, uAxis ) < -1.0e-5f ) sVec[uAxis] = -1;
+							if ( b3VoxVecAxisQ( delta, vAxis ) > 1.0e-5f ) sVec[vAxis] = 1;
+							else if ( b3VoxVecAxisQ( delta, vAxis ) < -1.0e-5f ) sVec[vAxis] = -1;
 
 							if ( sVec[uAxis] != 0 || sVec[vAxis] != 0 )
 							{
@@ -1070,7 +1178,7 @@ int b3CollideMoverAndVoxelAbove( b3PlaneResult* planes, int capacity, const b3Vo
 							}
 
 							int faceCode = ( sVec[uAxis] == 0 && sVec[vAxis] == 0 ) ? d : b3_voxelFaceConvexEdge;
-							b3Plane plane = { normal, radius - dist };
+							b3Plane plane = { normal, offset };
 							bool dup = false;
 							for ( int pi = 0; pi < planeCount; ++pi )
 							{
@@ -1117,10 +1225,15 @@ b3TOIOutput b3VoxelTimeOfImpact( const b3VoxelData* data, const b3Shape* shapeB,
 		.p = b3Sub( sweepA->c1, b3RotateVector( sweepA->q1, sweepA->localCenter ) ),
 		.q = sweepA->q1,
 	};
+	b3Transform xfA2 = {
+		.p = b3Sub( sweepA->c2, b3RotateVector( sweepA->q2, sweepA->localCenter ) ),
+		.q = sweepA->q2,
+	};
 	b3Transform invXfA = b3InvertTransform( xfA );
+	b3Transform invXfA2 = b3InvertTransform( xfA2 );
 
 	b3AABB worldBounds = b3ComputeSweptShapeAABB( shapeB, sweepB, maxFraction );
-	b3AABB localBounds = b3AABB_Transform( invXfA, worldBounds );
+	b3AABB localBounds = b3AABB_Union( b3AABB_Transform( invXfA, worldBounds ), b3AABB_Transform( invXfA2, worldBounds ) );
 	if ( !b3AABB_Overlaps( localBounds, data->tightLocalAABB ) )
 	{
 		return best;
@@ -1172,12 +1285,12 @@ b3TOIOutput b3VoxelTimeOfImpact( const b3VoxelData* data, const b3Shape* shapeB,
 		int wSign = ( ( d & 1 ) == 0 ) ? 1 : -1;
 		int uAxis = ( wAxis == 0 ) ? 1 : 0;
 		int vAxis = ( wAxis == 2 ) ? 1 : 2;
-		float c1w = ( &c1A.x )[wAxis];
-		float c2w = ( &c2A.x )[wAxis];
+		float c1w = b3VoxVecAxisQ( c1A, wAxis );
+		float c2w = b3VoxVecAxisQ( c2A, wAxis );
 
 		for ( int w = lo[wAxis]; w <= hi[wAxis]; ++w )
 		{
-			float planeCoord = ( &data->origin.x )[wAxis] + (float)( w + ( wSign > 0 ? 1 : 0 ) ) * h;
+			float planeCoord = b3VoxVecAxisQ( data->origin, wAxis ) + (float)( w + ( wSign > 0 ? 1 : 0 ) ) * h;
 			// Skip back-facing slices where the body starts behind the exposed face.
 			if ( ( c1w - planeCoord ) * (float)wSign < 0.0f && ( c2w - planeCoord ) * (float)wSign < 0.0f )
 			{
@@ -1214,16 +1327,16 @@ b3TOIOutput b3VoxelTimeOfImpact( const b3VoxelData* data, const b3Shape* shapeB,
 							}
 							mask[dv] &= ~runMask;
 
-							float u0 = ( &data->origin.x )[uAxis] + (float)( uTile + du0 ) * h;
-							float u1 = ( &data->origin.x )[uAxis] + (float)( uTile + du0 + runLen ) * h;
-							float v0 = ( &data->origin.x )[vAxis] + (float)( vTile + dv ) * h;
-							float v1 = ( &data->origin.x )[vAxis] + (float)( vTile + dv1 ) * h;
+							float u0 = b3VoxVecAxisQ( data->origin, uAxis ) + (float)( uTile + du0 ) * h;
+							float u1 = b3VoxVecAxisQ( data->origin, uAxis ) + (float)( uTile + du0 + runLen ) * h;
+							float v0 = b3VoxVecAxisQ( data->origin, vAxis ) + (float)( vTile + dv ) * h;
+							float v1 = b3VoxVecAxisQ( data->origin, vAxis ) + (float)( vTile + dv1 ) * h;
 
 							b3Vec3 quad[4] = { b3Vec3_zero, b3Vec3_zero, b3Vec3_zero, b3Vec3_zero };
-							( &quad[0].x )[wAxis] = planeCoord; ( &quad[0].x )[uAxis] = u0; ( &quad[0].x )[vAxis] = v0;
-							( &quad[1].x )[wAxis] = planeCoord; ( &quad[1].x )[uAxis] = u1; ( &quad[1].x )[vAxis] = v0;
-							( &quad[2].x )[wAxis] = planeCoord; ( &quad[2].x )[uAxis] = u1; ( &quad[2].x )[vAxis] = v1;
-							( &quad[3].x )[wAxis] = planeCoord; ( &quad[3].x )[uAxis] = u0; ( &quad[3].x )[vAxis] = v1;
+							b3VoxSetVecAxisQ( &quad[0], wAxis, planeCoord ); b3VoxSetVecAxisQ( &quad[0], uAxis, u0 ); b3VoxSetVecAxisQ( &quad[0], vAxis, v0 );
+							b3VoxSetVecAxisQ( &quad[1], wAxis, planeCoord ); b3VoxSetVecAxisQ( &quad[1], uAxis, u1 ); b3VoxSetVecAxisQ( &quad[1], vAxis, v0 );
+							b3VoxSetVecAxisQ( &quad[2], wAxis, planeCoord ); b3VoxSetVecAxisQ( &quad[2], uAxis, u1 ); b3VoxSetVecAxisQ( &quad[2], vAxis, v1 );
+							b3VoxSetVecAxisQ( &quad[3], wAxis, planeCoord ); b3VoxSetVecAxisQ( &quad[3], uAxis, u0 ); b3VoxSetVecAxisQ( &quad[3], vAxis, v1 );
 
 							input.proxyA = (b3ShapeProxy){ quad, 4, 0.0f };
 							input.proxyB = b3MakeShapeProxy( shapeB );
@@ -1241,14 +1354,14 @@ b3TOIOutput b3VoxelTimeOfImpact( const b3VoxelData* data, const b3Shape* shapeB,
 								int vc1 = vTile + dv1;
 								int hitC[3];
 								hitC[wAxis] = w;
-								hitC[uAxis] = b3ClampInt( (int)floorf( ( ( &lp.x )[uAxis] - ( &data->origin.x )[uAxis] ) * invH ), uc0, uc1 - 1 );
-								hitC[vAxis] = b3ClampInt( (int)floorf( ( ( &lp.x )[vAxis] - ( &data->origin.x )[vAxis] ) * invH ), vc0, vc1 - 1 );
+								hitC[uAxis] = b3ClampInt( (int)floorf( ( b3VoxVecAxisQ( lp, uAxis ) - b3VoxVecAxisQ( data->origin, uAxis ) ) * invH ), uc0, uc1 - 1 );
+								hitC[vAxis] = b3ClampInt( (int)floorf( ( b3VoxVecAxisQ( lp, vAxis ) - b3VoxVecAxisQ( data->origin, vAxis ) ) * invH ), vc0, vc1 - 1 );
 								int sVec[3] = { 0, 0, 0 };
 								sVec[wAxis] = wSign;
-								if ( ( &ln.x )[uAxis] > 1.0e-3f ) sVec[uAxis] = 1;
-								else if ( ( &ln.x )[uAxis] < -1.0e-3f ) sVec[uAxis] = -1;
-								if ( ( &ln.x )[vAxis] > 1.0e-3f ) sVec[vAxis] = 1;
-								else if ( ( &ln.x )[vAxis] < -1.0e-3f ) sVec[vAxis] = -1;
+								if ( b3VoxVecAxisQ( ln, uAxis ) > 1.0e-3f ) sVec[uAxis] = 1;
+								else if ( b3VoxVecAxisQ( ln, uAxis ) < -1.0e-3f ) sVec[uAxis] = -1;
+								if ( b3VoxVecAxisQ( ln, vAxis ) > 1.0e-3f ) sVec[vAxis] = 1;
+								else if ( b3VoxVecAxisQ( ln, vAxis ) < -1.0e-3f ) sVec[vAxis] = -1;
 
 								bool phantomSeam = false;
 								uint8_t fmask = b3VoxelCellExposedMaskFast( data, hitC[0], hitC[1], hitC[2] );
@@ -1259,8 +1372,8 @@ b3TOIOutput b3VoxelTimeOfImpact( const b3VoxelData* data, const b3Shape* shapeB,
 								else if ( ( c2w - c1w ) * (float)wSign >= -1.0e-4f )
 								{
 									// Sliding parallel to face (not approaching plane): ignore seam edges whose neighbor continues flat.
-									float lu = ( &lp.x )[uAxis];
-									float lv = ( &lp.x )[vAxis];
+									float lu = b3VoxVecAxisQ( lp, uAxis );
+									float lv = b3VoxVecAxisQ( lp, vAxis );
 									int nc[3] = { hitC[0], hitC[1], hitC[2] };
 									int nfc[3] = { hitC[0], hitC[1], hitC[2] };
 									nfc[wAxis] = w + wSign;
@@ -1297,12 +1410,31 @@ b3TOIOutput b3VoxelTimeOfImpact( const b3VoxelData* data, const b3Shape* shapeB,
 							else if ( out.fraction == 0.0f )
 							{
 								// Inner-sphere centroid fallback so fast weapons never tunnel 1-cell walls.
-								input.proxyB = (b3ShapeProxy){ &localCentroidB, 1, fallbackRadius };
+								input.proxyB = (b3ShapeProxy){ &localCentroidB, 1, fallbackRadius + B3_LINEAR_SLOP };
 								out = b3TimeOfImpact( &input );
 								if ( 0.0f < out.fraction && out.fraction < input.maxFraction )
 								{
-									best = out;
-									input.maxFraction = out.fraction;
+									b3Vec3 lp = b3InvTransformPoint( xfA, out.point );
+									b3Vec3 ln = b3InvRotateVector( xfA.q, out.normal );
+									int hitC[3];
+									hitC[wAxis] = w;
+									hitC[uAxis] = b3ClampInt( (int)floorf( ( b3VoxVecAxisQ( lp, uAxis ) - b3VoxVecAxisQ( data->origin, uAxis ) ) * invH ),
+															  uTile + du0, uTile + du0 + runLen - 1 );
+									hitC[vAxis] = b3ClampInt( (int)floorf( ( b3VoxVecAxisQ( lp, vAxis ) - b3VoxVecAxisQ( data->origin, vAxis ) ) * invH ),
+															  vTile + dv, vTile + dv1 - 1 );
+									int sVec[3] = { 0, 0, 0 };
+									sVec[wAxis] = wSign;
+									if ( b3VoxVecAxisQ( ln, uAxis ) > 1.0e-3f ) sVec[uAxis] = 1;
+									else if ( b3VoxVecAxisQ( ln, uAxis ) < -1.0e-3f ) sVec[uAxis] = -1;
+									if ( b3VoxVecAxisQ( ln, vAxis ) > 1.0e-3f ) sVec[vAxis] = 1;
+									else if ( b3VoxVecAxisQ( ln, vAxis ) < -1.0e-3f ) sVec[vAxis] = -1;
+									uint8_t fmask = b3VoxelCellExposedMaskFast( data, hitC[0], hitC[1], hitC[2] );
+									if ( b3VoxelVoronoiActive( data, hitC[0], hitC[1], hitC[2], fmask, sVec[0], sVec[1], sVec[2] ) )
+									{
+										best = out;
+										best.usedFallback = true;
+										input.maxFraction = out.fraction;
+									}
 								}
 							}
 						}

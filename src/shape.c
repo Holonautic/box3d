@@ -1768,7 +1768,7 @@ bool b3VoxelShape_SetCells( b3ShapeId shapeId, const b3VoxelEdit* edits, int cou
 	world->locked = true;
 
 	// Copy-on-write detach when shared across multiple live shapes.
-	if ( b3AtomicLoadInt( (b3AtomicInt*)&shape->voxel->shapeCount ) > 1 )
+	if ( b3AtomicLoadIntRaw( &shape->voxel->shapeCount ) > 1 )
 	{
 		b3VoxelData* copy = b3CloneVoxelData( shape->voxel );
 		if ( copy == NULL )
@@ -1905,13 +1905,13 @@ bool b3VoxelShape_SetCells( b3ShapeId shapeId, const b3VoxelEdit* edits, int cou
 		if ( updateBodyMass )
 		{
 			b3UpdateBodyMassData( world, body );
-			b3WakeBody( world, body );
 		}
 		else if ( ( body->flags & b3_dirtyMass ) == 0 )
 		{
 			body->flags |= b3_dirtyMass;
 			b3SyncBodyFlags( world, body );
 		}
+		b3WakeBody( world, body );
 	}
 
 	b3ValidateSolverSets( world );
@@ -3302,7 +3302,8 @@ b3TOIOutput b3ShapeTimeOfImpact( b3Shape* shapeA, b3Shape* shapeB, b3Sweep* swee
 		return b3VoxelTimeOfImpact( shapeA->voxel, shapeB, sweepA, sweepB, maxFraction );
 	}
 
-	B3_ASSERT( shapeB->type != b3_compoundShape && shapeB->type != b3_meshShape && shapeB->type != b3_heightShape );
+	B3_ASSERT( shapeB->type != b3_compoundShape && shapeB->type != b3_meshShape && shapeB->type != b3_heightShape &&
+			   shapeB->type != b3_voxelShape );
 
 	b3TOIInput input;
 	input.proxyA = b3MakeShapeProxy( shapeA );
