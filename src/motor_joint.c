@@ -153,6 +153,15 @@ float b3MotorJoint_GetMaxSpringTorque( b3JointId jointId )
 	return joint->motorJoint.maxSpringTorque;
 }
 
+void b3MotorJoint_ResetImpulse( b3JointId jointId )
+{
+	b3JointSim* joint = b3GetJointSimCheckType( jointId, b3_motorJoint );
+	joint->motorJoint.linearVelocityImpulse = b3Vec3_zero;
+	joint->motorJoint.angularVelocityImpulse = b3Vec3_zero;
+	joint->motorJoint.linearSpringImpulse = b3Vec3_zero;
+	joint->motorJoint.angularSpringImpulse = b3Vec3_zero;
+}
+
 b3Vec3 b3GetMotorJointForce( b3World* world, b3JointSim* base )
 {
 	b3Vec3 force = b3MulSV( world->inv_h, b3Add( base->motorJoint.linearVelocityImpulse, base->motorJoint.linearSpringImpulse ) );
@@ -266,7 +275,7 @@ void b3WarmStartMotorJoint( b3JointSim* base, b3StepContext* context )
 	stateB->angularVelocity = b3Add( stateB->angularVelocity, b3MulMV( iB, b3Add( b3Cross( rB, linearImpulse ), angularImpulse ) ) );
 }
 
-void b3SolveMotorJoint( b3JointSim* base, b3StepContext* context )
+void b3SolveMotorJoint( b3JointSim* base, b3StepContext* context, bool useBias )
 {
 	B3_ASSERT( base->type == b3_motorJoint );
 
@@ -287,27 +296,32 @@ void b3SolveMotorJoint( b3JointSim* base, b3StepContext* context )
 	b3Vec3 vB = stateB->linearVelocity;
 	b3Vec3 wB = stateB->angularVelocity;
 
-	b3Quat quatA = b3MulQuat( stateA->deltaRotation, joint->frameA.q );
-	b3Quat quatB = b3MulQuat( stateB->deltaRotation, joint->frameB.q );
-
-	if ( b3DotQuat( quatA, quatB ) < 0.0f )
-	{
-		// this keeps the rotation angle in the range [-pi, pi]
-		quatB = b3NegateQuat( quatB );
-	}
-
-	b3Quat relQ = b3InvMulQuat( quatA, quatB );
-
 	// angular spring
 	if ( joint->maxSpringTorque > 0.0f && joint->angularHertz > 0.0f )
 	{
-		b3Quat targetQuat = b3Quat_identity;
-		b3Vec3 deltaRotation = b3DeltaQuatToRotation( relQ, targetQuat );
-		b3Vec3 c = b3Neg( b3RotateVector( quatA, deltaRotation ) );
+		b3Vec3 bias = b3Vec3_zero;
+		float massScale = 1.0f;
+		float impulseScale = 0.0f;
+		if ( useBias )
+		{
+			b3Quat quatA = b3MulQuat( stateA->deltaRotation, joint->frameA.q );
+			b3Quat quatB = b3MulQuat( stateB->deltaRotation, joint->frameB.q );
 
-		b3Vec3 bias = b3MulSV( joint->angularSpring.biasRate, c );
-		float massScale = joint->angularSpring.massScale;
-		float impulseScale = joint->angularSpring.impulseScale;
+			if ( b3DotQuat( quatA, quatB ) < 0.0f )
+			{
+				// this keeps the rotation angle in the range [-pi, pi]
+				quatB = b3NegateQuat( quatB );
+			}
+
+			b3Quat relQ = b3InvMulQuat( quatA, quatB );
+			b3Quat targetQuat = b3Quat_identity;
+			b3Vec3 deltaRotation = b3DeltaQuatToRotation( relQ, targetQuat );
+			b3Vec3 c = b3Neg( b3RotateVector( quatA, deltaRotation ) );
+
+			bias = b3MulSV( joint->angularSpring.biasRate, c );
+			massScale = joint->angularSpring.massScale;
+			impulseScale = joint->angularSpring.impulseScale;
+		}
 
 		b3Vec3 cdot = b3Sub( wB, wA );
 
@@ -350,13 +364,19 @@ void b3SolveMotorJoint( b3JointSim* base, b3StepContext* context )
 	// linear spring
 	if ( joint->maxSpringForce > 0.0f && joint->linearHertz > 0.0f )
 	{
-		b3Vec3 dcA = stateA->deltaPosition;
-		b3Vec3 dcB = stateB->deltaPosition;
-		b3Vec3 c = b3Add( b3Add( b3Sub( dcB, dcA ), b3Sub( rB, rA ) ), joint->deltaCenter );
+		b3Vec3 bias = b3Vec3_zero;
+		float massScale = 1.0f;
+		float impulseScale = 0.0f;
+		if ( useBias )
+		{
+			b3Vec3 dcA = stateA->deltaPosition;
+			b3Vec3 dcB = stateB->deltaPosition;
+			b3Vec3 c = b3Add( b3Add( b3Sub( dcB, dcA ), b3Sub( rB, rA ) ), joint->deltaCenter );
 
-		b3Vec3 bias = b3MulSV( joint->linearSpring.biasRate, c );
-		float massScale = joint->linearSpring.massScale;
-		float impulseScale = joint->linearSpring.impulseScale;
+			bias = b3MulSV( joint->linearSpring.biasRate, c );
+			massScale = joint->linearSpring.massScale;
+			impulseScale = joint->linearSpring.impulseScale;
+		}
 
 		b3Vec3 cdot = b3Sub( b3Add( vB, b3Cross( wB, rB ) ), b3Add( vA, b3Cross( wA, rA ) ) );
 

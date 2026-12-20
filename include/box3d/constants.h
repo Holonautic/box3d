@@ -14,6 +14,21 @@ B3_API void b3SetLengthUnitsPerMeter( float lengthUnits );
 /// Get the current length units per meter.
 B3_API float b3GetLengthUnitsPerMeter( void );
 
+/// Set runtime collision tolerances in meters (scaled by b3GetLengthUnitsPerMeter()).
+/// Defaults are linearSlop = 0.005f, speculativeDistance = 0.02f, meshRestOffset = 0.005f.
+/// Requires linearSlop > 0, meshRestOffset >= linearSlop, and meshRestOffset < speculativeDistance.
+/// @warning This should be modified at application startup before creating worlds.
+B3_API void b3SetCollisionTolerances( float linearSlop, float speculativeDistance, float meshRestOffset );
+
+/// Get the current linear slop in meters.
+B3_API float b3GetLinearSlop( void );
+
+/// Get the current speculative distance in meters.
+B3_API float b3GetSpeculativeDistance( void );
+
+/// Get the current mesh rest offset in meters.
+B3_API float b3GetMeshRestOffset( void );
+
 // Used to detect bad values. In float mode positions greater than about 16km have precision
 // problems, so 100km is a safe limit. Large world mode keeps coordinates accurate much farther
 // from the origin, so the sanity limit widens to keep valid far-field positions from tripping it.
@@ -44,7 +59,7 @@ B3_API float b3GetLengthUnitsPerMeter( void );
 // A small length used as a collision and constraint tolerance. Usually it is
 // chosen to be numerically significant, but visually insignificant. In meters.
 // @warning modifying this can have a significant impact on stability
-#define B3_LINEAR_SLOP ( 0.005f * b3GetLengthUnitsPerMeter() )
+#define B3_LINEAR_SLOP ( b3GetLinearSlop() * b3GetLengthUnitsPerMeter() )
 
 /// The minimum length of a capsules. Very short capsules should be created as spheres
 /// to avoid numerical problems.
@@ -71,14 +86,14 @@ B3_API float b3GetLengthUnitsPerMeter( void );
 
 /// @warning modifying this can have a significant impact on performance and stability
 #ifndef B3_SPECULATIVE_DISTANCE
-#define B3_SPECULATIVE_DISTANCE ( 4.0f * B3_LINEAR_SLOP )
+#define B3_SPECULATIVE_DISTANCE ( b3GetSpeculativeDistance() * b3GetLengthUnitsPerMeter() )
 #endif
 
 /// The rest offset is used for mesh contact to reduce ghost collisions and assist with CCD.
 /// The rest offset adjusts the contact point separation value, making the solver push the shapes
 /// apart by this distance.
 /// Must be at least B3_LINEAR_SLOP and less than B3_SPECULATIVE_DISTANCE.
-#define B3_MESH_REST_OFFSET ( 1.0f * B3_LINEAR_SLOP )
+#define B3_MESH_REST_OFFSET ( b3GetMeshRestOffset() * b3GetLengthUnitsPerMeter() )
 
 /// The default contact recycling distance.
 #define B3_CONTACT_RECYCLE_DISTANCE ( 10.0f * B3_LINEAR_SLOP )

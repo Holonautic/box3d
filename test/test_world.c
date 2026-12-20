@@ -1797,6 +1797,36 @@ static int BodySimLocatorTest( void )
 	return LocatorFastFlagTest();
 }
 
+static int TestCollisionTolerances( void )
+{
+	ENSURE( b3GetLinearSlop() == 0.005f );
+	ENSURE( b3GetSpeculativeDistance() == 0.02f );
+	ENSURE( b3GetMeshRestOffset() == 0.005f );
+
+	b3SetCollisionTolerances( 0.0025f, 0.015f, 0.003f );
+	ENSURE( b3GetLinearSlop() == 0.0025f );
+	ENSURE( b3GetSpeculativeDistance() == 0.015f );
+	ENSURE( b3GetMeshRestOffset() == 0.003f );
+	ENSURE( B3_LINEAR_SLOP == 0.0025f );
+	ENSURE( B3_SPECULATIVE_DISTANCE == 0.015f );
+	ENSURE( B3_MESH_REST_OFFSET == 0.003f );
+
+	// Verify scaling with lengthUnitsPerMeter.
+	float prevUnits = b3GetLengthUnitsPerMeter();
+	b3SetLengthUnitsPerMeter( 2.0f );
+	ENSURE( B3_LINEAR_SLOP == 0.005f );
+	ENSURE( B3_SPECULATIVE_DISTANCE == 0.03f );
+	ENSURE( B3_MESH_REST_OFFSET == 0.006f );
+	b3SetLengthUnitsPerMeter( prevUnits );
+
+	// Restore defaults so subsequent tests run with standard tolerances.
+	b3SetCollisionTolerances( 0.005f, 0.02f, 0.005f );
+	ENSURE( b3GetLinearSlop() == 0.005f );
+	ENSURE( b3GetSpeculativeDistance() == 0.02f );
+	ENSURE( b3GetMeshRestOffset() == 0.005f );
+	return 0;
+}
+
 int WorldTest( void )
 {
 	RUN_SUBTEST( HelloWorld );
@@ -1825,6 +1855,7 @@ int WorldTest( void )
 	RUN_SUBTEST( TestEnlargedProxyDestroyed );
 	RUN_SUBTEST( TestCompoundShapeCount );
 	RUN_SUBTEST( BodySimLocatorTest );
+	RUN_SUBTEST( TestCollisionTolerances );
 
 	return 0;
 }

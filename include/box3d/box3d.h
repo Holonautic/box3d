@@ -1414,6 +1414,9 @@ B3_API void b3MotorJoint_SetMaxSpringTorque( b3JointId jointId, float maxTorque 
 /// Get the maximum spring torque in newtons * meters
 B3_API float b3MotorJoint_GetMaxSpringTorque( b3JointId jointId );
 
+/// Reset accumulated linear and angular warm-start impulses on a motor joint to zero.
+B3_API void b3MotorJoint_ResetImpulse( b3JointId jointId );
+
 /**@}*/ // motor_joint
 
 /**

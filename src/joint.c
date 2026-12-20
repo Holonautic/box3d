@@ -1729,7 +1729,7 @@ void b3SolveJoint( b3JointSim* joint, b3StepContext* context, bool useBias )
 			break;
 
 		case b3_motorJoint:
-			b3SolveMotorJoint( joint, context );
+			b3SolveMotorJoint( joint, context, useBias );
 			break;
 
 		case b3_prismaticJoint:

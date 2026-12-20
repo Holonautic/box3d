@@ -293,7 +293,77 @@ static int TestMotorJoint( void )
 	b3MotorJoint_SetMaxSpringTorque( jointId, 800.0f );
 	ENSURE( b3MotorJoint_GetMaxSpringTorque( jointId ) == 800.0f );
 
+	b3MotorJoint_ResetImpulse( jointId );
+	b3Vec3 zeroForce = b3Joint_GetConstraintForce( jointId );
+	b3Vec3 zeroTorque = b3Joint_GetConstraintTorque( jointId );
+	ENSURE( b3LengthSquared( zeroForce ) == 0.0f );
+	ENSURE( b3LengthSquared( zeroTorque ) == 0.0f );
+
 	return FinishJoint( jointId, f.worldId );
+}
+
+static int TestMotorJointResetImpulseAndRelax( void )
+{
+	b3WorldDef worldDef = b3DefaultWorldDef();
+	worldDef.gravity = b3Vec3_zero;
+	b3WorldId worldId = b3CreateWorld( &worldDef );
+
+	b3BodyDef wallDef = b3DefaultBodyDef();
+	wallDef.type = b3_staticBody;
+	wallDef.position = (b3Pos){ 0.5f, 0.0f, 0.0f };
+	b3BodyId wallId = b3CreateBody( worldId, &wallDef );
+	b3BoxHull wallBox = b3MakeBoxHull( 0.5f, 2.0f, 2.0f );
+	b3ShapeDef wallShape = b3DefaultShapeDef();
+	b3CreateHullShape( wallId, &wallShape, &wallBox.base );
+
+	b3BodyDef anchorDef = b3DefaultBodyDef();
+	anchorDef.type = b3_kinematicBody;
+	anchorDef.position = (b3Pos){ -0.05f, 0.0f, 0.0f };
+	b3BodyId anchorId = b3CreateBody( worldId, &anchorDef );
+
+	b3BodyDef bodyDef = b3DefaultBodyDef();
+	bodyDef.type = b3_dynamicBody;
+	bodyDef.position = (b3Pos){ -0.1f, 0.0f, 0.0f };
+	b3BodyId bodyId = b3CreateBody( worldId, &bodyDef );
+	b3BoxHull toolBox = b3MakeBoxHull( 0.1f, 0.1f, 0.1f );
+	b3ShapeDef toolShape = b3DefaultShapeDef();
+	b3CreateHullShape( bodyId, &toolShape, &toolBox.base );
+
+	b3MotorJointDef motorDef = b3DefaultMotorJointDef();
+	motorDef.base.bodyIdA = anchorId;
+	motorDef.base.bodyIdB = bodyId;
+	motorDef.linearHertz = 60.0f;
+	motorDef.linearDampingRatio = 1.05f;
+	motorDef.maxSpringForce = 500.0f;
+	motorDef.angularHertz = 60.0f;
+	motorDef.angularDampingRatio = 1.05f;
+	motorDef.maxSpringTorque = 500.0f;
+	b3JointId jointId = b3CreateMotorJoint( worldId, &motorDef );
+
+	// Press anchor into static wall so motor accumulates large +X spring impulse.
+	for ( int i = 0; i < 6; ++i )
+	{
+		b3World_Step( worldId, 1.0f / 72.0f, 4 );
+	}
+	b3Vec3 pressForce = b3Joint_GetConstraintForce( jointId );
+	ENSURE( pressForce.x > 10.0f );
+	b3Vec3 pressVel = b3Body_GetLinearVelocity( bodyId );
+	ENSURE( b3AbsFloat( pressVel.x ) < 0.05f );
+
+	// Reset warm-start impulse and pull anchor back cleanly off the wall.
+	b3MotorJoint_ResetImpulse( jointId );
+	b3Vec3 afterReset = b3Joint_GetConstraintForce( jointId );
+	ENSURE( b3LengthSquared( afterReset ) == 0.0f );
+	b3Vec3 torqueAfterReset = b3Joint_GetConstraintTorque( jointId );
+	ENSURE( b3LengthSquared( torqueAfterReset ) == 0.0f );
+
+	b3Body_SetLinearVelocity( anchorId, (b3Vec3){ -2.0f, 0.0f, 0.0f } );
+	b3World_Step( worldId, 1.0f / 72.0f, 4 );
+	b3Vec3 pullVel = b3Body_GetLinearVelocity( bodyId );
+	ENSURE( pullVel.x < -0.5f );
+
+	b3DestroyWorld( worldId );
+	return 0;
 }
 
 static int TestMoverJoint( void )
@@ -783,6 +853,7 @@ int JointTest( void )
 	RUN_SUBTEST( TestDistanceJoint );
 	RUN_SUBTEST( TestFilterJoint );
 	RUN_SUBTEST( TestMotorJoint );
+	RUN_SUBTEST( TestMotorJointResetImpulseAndRelax );
 	RUN_SUBTEST( TestMoverJoint );
 	RUN_SUBTEST( TestPogoJoint );
 	RUN_SUBTEST( TestPrismaticJoint );
