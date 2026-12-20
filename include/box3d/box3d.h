@@ -951,6 +951,28 @@ B3_API b3ShapeId b3CreateHeightFieldShape( b3BodyId bodyId, const b3ShapeDef* de
 /// Runtime compounds can be dynamic and/or kinematic.
 B3_API b3ShapeId b3CreateBakedCompoundShape( b3BodyId bodyId, b3ShapeDef* def, const b3CompoundData* compound );
 
+/// Create a voxel shape and attach it to a static, kinematic, or dynamic body.
+/// Ownership: this retains one atomic reference on `data` (incrementing its refCount and shapeCount).
+/// The caller may call b3DestroyVoxelData(data) immediately afterwards or after destroying the shape/world;
+/// memory is freed only when the last reference is released. Do not mutate `data` directly through
+/// b3VoxelData_SetCells/FillBox while any live shape references it; use b3VoxelShape_SetCells instead.
+/// To share initial geometry across multiple independent mutable shapes, either pass distinct clones
+/// (b3CloneVoxelData) or let b3VoxelShape_SetCells copy-on-write detach when shapeCount > 1.
+/// @return the shape id for accessing the shape, or b3_nullShapeId on invalid input
+B3_API b3ShapeId b3CreateVoxelShape( b3BodyId bodyId, const b3ShapeDef* def, b3VoxelData* data );
+
+/// Get read-only access to the voxel grid attached to a voxel shape.
+/// Thread-safe for concurrent reads while the world is not mutating this shape via b3VoxelShape_SetCells.
+B3_API const b3VoxelData* b3Shape_GetVoxelData( b3ShapeId shapeId );
+
+/// Mutate cells on a live voxel shape in place (or copy-on-write if shared across multiple shapes).
+/// Refreshes surfaceBricks and tightLocalAABB, moves the broadphase proxy only when the AABB leaves fatAABB,
+/// invalidates contact recycling and wakes bodies overlapping the world dirtyAABB inflated by
+/// (B3_SPECULATIVE_DISTANCE + B3_CONTACT_RECYCLE_DISTANCE), and optionally recomputes dynamic body mass.
+/// Requires the world to be unlocked (between b3World_Step calls).
+/// @return true if edits were applied (false on invalid shape/world or locked world)
+B3_API bool b3VoxelShape_SetCells( b3ShapeId shapeId, const b3VoxelEdit* edits, int count, bool updateBodyMass );
+
 /// Destroy a shape. You may defer the body mass update which can improve performance if several
 /// shapes on a
 ///	body are destroyed at once.

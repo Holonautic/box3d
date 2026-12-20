@@ -518,6 +518,9 @@ typedef enum b3ShapeType
 	/// A sphere with an offset
 	b3_sphereShape,
 
+	/// A sparse brick-based solid voxel grid
+	b3_voxelShape,
+
 	/// The number of shape types
 	b3_shapeTypeCount
 } b3ShapeType;
@@ -2556,6 +2559,99 @@ typedef struct b3Mesh
 	b3Vec3 scale;
 } b3Mesh;
 
+/// Magic version tag identifying a live b3VoxelData allocation.
+#define B3_VOXEL_VERSION 0x564F5833445F3031ULL
+
+/// Permanent brick pool index representing an all-empty 8x8x8 brick.
+#define B3_VOXEL_BRICK_EMPTY 0u
+
+/// Permanent brick pool index representing an all-solid 8x8x8 brick.
+#define B3_VOXEL_BRICK_FULL 1u
+
+/// Maximum interior voxel cell count so packed (cellIndex << 3) | faceCode fits non-negative int32_t.
+#define B3_VOXEL_MAX_CELLS ( 1 << 27 )
+
+/// Maximum interior voxel dimension per axis (fits int16_t halo coordinates [-1..=cellCount]).
+#define B3_VOXEL_MAX_DIM 32766
+
+/// One 8x8x8 occupancy brick (64 bytes, one cache line): words[lz] stores the 8x8 XY slice with
+/// bit index ((ly << 3) | lx).
+/// @ingroup voxel
+typedef struct b3VoxelBrick
+{
+	uint64_t words[8];
+} b3VoxelBrick;
+
+/// Single cell edit for b3VoxelData_SetCells / b3VoxelShape_SetCells.
+/// Coordinates accept [-1..=cellCount] to populate the 1-cell cross-chunk halo.
+/// @ingroup voxel
+typedef struct b3VoxelEdit
+{
+	int16_t x;
+	int16_t y;
+	int16_t z;
+	uint8_t solid;
+	uint8_t material;
+} b3VoxelEdit;
+
+/// Definition for creating a sparse 8x8x8-brick voxel grid.
+/// @ingroup voxel
+typedef struct b3VoxelDef
+{
+	/// Local-space lower corner of interior cell (0, 0, 0).
+	b3Vec3 origin;
+
+	/// Uniform cell edge length in meters (> 0).
+	float cellSize;
+
+	/// Interior cell dimensions (1..=B3_VOXEL_MAX_DIM; product <= B3_VOXEL_MAX_CELLS).
+	int cellCountX;
+	int cellCountY;
+	int cellCountZ;
+
+	/// Optional initial mixed-brick pool capacity hint (0 = auto).
+	int initialBrickCapacity;
+
+	/// Used internally to detect a valid definition. DO NOT SET.
+	int internalValue;
+} b3VoxelDef;
+
+/// Sparse indexed 8x8x8-brick voxel grid with a 1-brick padded halo directory and coarse
+/// solid/surface brick bitsets. Reference-counted atomically across caller handles and shapes.
+/// @ingroup voxel
+typedef struct b3VoxelData
+{
+	uint64_t version;
+	b3Vec3 origin;
+	float cellSize;
+	float invCellSize;
+	int cellCountX;
+	int cellCountY;
+	int cellCountZ;
+	int brickCountX;
+	int brickCountY;
+	int brickCountZ;
+	int dirStrideY;
+	int dirStrideZ;
+	int solidCellCount;
+	b3AABB tightLocalAABB;
+
+	int brickPoolCount;
+	int brickPoolCapacity;
+	int freeBrickHead;
+	int maskWordCount;
+
+	uint16_t* directory;
+	uint64_t* solidBricks;
+	uint64_t* surfaceBricks;
+	b3VoxelBrick* bricks;
+	uint8_t* brickMaterials;
+
+	int bricksAlignPad;
+	int refCount;
+	int shapeCount;
+} b3VoxelData;
+
 /**@}*/ // mesh
 
 /**
@@ -3322,6 +3418,7 @@ typedef struct b3DebugShape
 		const b3HullData* hull;				  ///< Convex hull shape.
 		const b3Mesh* mesh;					  ///< Mesh shape with scale.
 		const b3Sphere* sphere;				  ///< Sphere shape.
+		const b3VoxelData* voxel;			  ///< Voxel shape.
 	};
 } b3DebugShape;
 

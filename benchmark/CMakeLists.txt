@@ -53,3 +53,21 @@ if (BOX3D_COMPILE_WARNING_AS_ERROR)
 endif()
 
 target_link_libraries(ghost_scan PRIVATE box3d shared)
+
+# Head-to-head b3_voxelShape vs 4x4x4 16^3 greedy-meshed b3_meshShape benchmark.
+add_executable(bench_voxel bench_voxel.c)
+
+set_target_properties(bench_voxel PROPERTIES
+	C_STANDARD 17
+	C_STANDARD_REQUIRED YES
+	C_EXTENSIONS NO
+)
+
+if (BOX3D_COMPILE_WARNING_AS_ERROR)
+	set_target_properties(bench_voxel PROPERTIES COMPILE_WARNING_AS_ERROR ON)
+endif()
+
+target_include_directories(bench_voxel PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+target_compile_definitions(bench_voxel PRIVATE ${BOX3D_SIMD_DEFINITIONS})
+target_compile_options(bench_voxel PRIVATE ${BOX3D_SIMD_OPTIONS})
+target_link_libraries(bench_voxel PRIVATE box3d shared)

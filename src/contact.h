@@ -202,3 +202,5 @@ bool b3UpdateContact( b3World* world, int workerIndex, b3Contact* contact, b3Sha
 bool b3ComputeMeshManifolds( b3World* world, int workerIndex, b3Contact* contact, const b3Shape* shapeA,
 							 const uint16_t* materialMap, const b3WorldTransform* transformA, const b3Shape* shapeB,
 							 const b3WorldTransform* transformB, bool isFast, const b3Arena* parentArena );
+
+int b3ReduceManifoldCluster( b3LocalManifoldPoint* points, int count, b3Vec3 normal, const b3Arena* arena );

@@ -97,6 +97,12 @@ set(BOX3D_SOURCE_FILES
 	triangle_manifold.c
 	types.c
 	verstable.h
+	voxel_contact.c
+	voxel_internal.h
+	voxel_pair.c
+	voxel_query.c
+	voxel.c
+	voxel.h
 	weld_joint.c
 	wheel_joint.c
 	wide4.c

@@ -13,6 +13,7 @@
 // needed for dll export
 #include "aabb.h"
 #include "compound.h"
+#include "voxel.h"
 
 #include "box3d/box3d.h"
 
@@ -62,6 +63,7 @@ static float b3ComputeShapeMargin( b3Shape* shape )
 		case b3_meshShape:
 		case b3_heightShape:
 		case b3_compoundShape:
+		case b3_voxelShape:
 		{
 			// Static-only shapes: broadphase uses speculative distance for static
 			// proxies, so the per-shape margin is never consumed in practice.
@@ -159,6 +161,14 @@ static b3Shape* b3CreateShapeInternal( b3World* world, b3Body* body, b3WorldTran
 		case b3_heightShape:
 			shape->heightField = (b3HeightFieldData*)geometry;
 			break;
+
+		case b3_voxelShape:
+		{
+			b3VoxelData* voxelData = (b3VoxelData*)geometry;
+			b3RetainVoxelData( voxelData, true );
+			shape->voxel = voxelData;
+		}
+		break;
 
 		default:
 			B3_ASSERT( false );
@@ -480,6 +490,14 @@ b3ShapeId b3CreateBakedCompoundShape( b3BodyId bodyId, b3ShapeDef* def, const b3
 	return shapeId;
 }
 
+b3ShapeId b3CreateVoxelShape( b3BodyId bodyId, const b3ShapeDef* def, b3VoxelData* data )
+{
+	B3_CHECK_INPUT_RETURN( data != NULL, b3_nullShapeId );
+	B3_CHECK_INPUT_RETURN( data->version == B3_VOXEL_VERSION, b3_nullShapeId );
+
+	return b3CreateShape( bodyId, def, data, b3_voxelShape, b3Transform_identity, b3Vec3_one, false );
+}
+
 // Destroy a shape on a body. This doesn't need to be called when destroying a body.
 static void b3DestroyShapeInternal( b3World* world, b3Shape* shape, b3Body* body, bool wakeBodies )
 {
@@ -629,6 +647,9 @@ b3AABB b3ComputeShapeAABB( const b3Shape* shape, b3Transform transform )
 		case b3_sphereShape:
 			return b3ComputeSphereAABB( &shape->sphere, transform );
 
+		case b3_voxelShape:
+			return b3ComputeVoxelAABB( shape->voxel, transform );
+
 		default:
 		{
 			B3_ASSERT( false );
@@ -706,6 +727,14 @@ b3Vec3 b3GetShapeCentroid( const b3Shape* shape )
 			b3AABB aabb = b3ComputeHeightFieldAABB( shape->heightField, b3Transform_identity );
 			return b3AABB_Center( aabb );
 		}
+		case b3_voxelShape:
+		{
+			if ( shape->voxel->solidCellCount > 0 )
+			{
+				return b3AABB_Center( shape->voxel->tightLocalAABB );
+			}
+			return shape->voxel->origin;
+		}
 		default:
 			return b3Vec3_zero;
 	}
@@ -770,6 +799,9 @@ b3MassData b3ComputeShapeMass( const b3Shape* shape )
 		case b3_sphereShape:
 			return b3ComputeSphereMass( &shape->sphere, shape->density );
 
+		case b3_voxelShape:
+			return b3ComputeVoxelMass( shape->voxel, shape->density );
+
 		default:
 			return (b3MassData){ 0 };
 	}
@@ -830,6 +862,17 @@ b3ShapeExtent b3ComputeShapeExtent( const b3Shape* shape, b3Vec3 localCenter )
 		}
 		break;
 
+		case b3_voxelShape:
+		{
+			b3AABB aabb = b3ComputeVoxelAABB( shape->voxel, b3Transform_identity );
+			float r1 = b3Length( b3Sub( aabb.lowerBound, localCenter ) );
+			float r2 = b3Length( b3Sub( aabb.upperBound, localCenter ) );
+			extent.minExtent = b3MinFloat( r1, r2 );
+			b3Vec3 p = b3FarthestPointOnAABB( aabb, localCenter );
+			extent.maxExtent = b3Abs( b3Sub( p, localCenter ) );
+		}
+		break;
+
 		default:
 			break;
 	}
@@ -882,6 +925,9 @@ b3CastOutput b3RayCastShape( const b3Shape* shape, b3Transform transform, const 
 		case b3_heightShape:
 			output = b3RayCastHeightField( shape->heightField, &localInput );
 			break;
+		case b3_voxelShape:
+			output = b3RayCastVoxel( shape->voxel, &localInput );
+			break;
 		default:
 			return output;
 	}
@@ -931,6 +977,10 @@ b3CastOutput b3ShapeCastShape( const b3Shape* shape, b3Transform transform, cons
 		case b3_sphereShape:
 			output = b3ShapeCastSphere( &shape->sphere, &localInput );
 			break;
+
+		case b3_voxelShape:
+			output = b3ShapeCastVoxel( shape->voxel, &localInput );
+			break;
 		default:
 			return output;
 	}
@@ -962,6 +1012,9 @@ bool b3OverlapShape( const b3Shape* shape, b3Transform transform, const b3ShapeP
 
 		case b3_sphereShape:
 			return b3OverlapSphere( &shape->sphere, transform, proxy );
+
+		case b3_voxelShape:
+			return b3OverlapVoxel( shape->voxel, transform, proxy );
 
 		default:
 			B3_ASSERT( false );
@@ -1021,6 +1074,15 @@ int b3CollideMoverAbove( b3PlaneResult* planes, int planeCapacity, const b3Shape
 			planeCount = b3CollideMoverAndHeightField( planes, planeCapacity, shape->heightField, &localMover );
 			break;
 
+		case b3_voxelShape:
+		{
+			bool upright = transform.q.v.x == 0.0f && transform.q.v.y == 0.0f && transform.q.v.z == 0.0f &&
+						   b3AbsFloat( transform.q.s ) == 1.0f;
+			float localMinY = upright && minY > -FLT_MAX ? minY - transform.p.y : -FLT_MAX;
+			planeCount = b3CollideMoverAndVoxelAbove( planes, planeCapacity, shape->voxel, &localMover, localMinY );
+		}
+		break;
+
 		default:
 			B3_ASSERT( false );
 			break;
@@ -1066,6 +1128,11 @@ static void b3DestroyShapeAllocationForShapeChange( b3World* world, b3Shape* sha
 		case b3_hullShape:
 			b3RemoveHullFromDatabase( world, shape->hull );
 			shape->hull = NULL;
+			break;
+
+		case b3_voxelShape:
+			b3ReleaseVoxelData( shape->voxel, true );
+			shape->voxel = NULL;
 			break;
 
 		default:
@@ -1609,6 +1676,247 @@ const b3CompoundData* b3Shape_GetCompound( b3ShapeId shapeId )
 	b3Shape* shape = b3GetShape( world, shapeId );
 	B3_ASSERT( shape->type == b3_compoundShape );
 	return shape->compound;
+}
+
+const b3VoxelData* b3Shape_GetVoxelData( b3ShapeId shapeId )
+{
+	b3World* world = b3GetWorld( shapeId.world0 );
+	if ( world == NULL )
+	{
+		return NULL;
+	}
+	b3Shape* shape = b3GetShape( world, shapeId );
+	B3_ASSERT( shape->type == b3_voxelShape );
+	return shape->voxel;
+}
+
+typedef struct b3VoxelWakeContext
+{
+	b3World* world;
+	b3AABB dirtyAABB;
+	int ignoreBodyId;
+	int* bodyIds;
+	int count;
+	int capacity;
+	bool heap;
+} b3VoxelWakeContext;
+
+static bool b3VoxelWakeQueryCallback( int proxyId, uint64_t userData, void* context )
+{
+	B3_UNUSED( proxyId );
+	b3VoxelWakeContext* ctx = (b3VoxelWakeContext*)context;
+	int shapeId = (int)userData;
+	b3Shape* otherShape = b3Array_Get( ctx->world->shapes, shapeId );
+	if ( otherShape->bodyId == ctx->ignoreBodyId )
+	{
+		return true;
+	}
+	if ( !b3AABB_Overlaps( otherShape->aabb, ctx->dirtyAABB ) )
+	{
+		return true;
+	}
+
+	b3Body* otherBody = b3Array_Get( ctx->world->bodies, otherShape->bodyId );
+	if ( otherBody->type == b3_staticBody )
+	{
+		return true;
+	}
+
+	for ( int i = 0; i < ctx->count; ++i )
+	{
+		if ( ctx->bodyIds[i] == otherBody->id )
+		{
+			return true;
+		}
+	}
+
+	if ( ctx->count == ctx->capacity )
+	{
+		int newCap = ctx->capacity * 2;
+		int* grown = (int*)b3Alloc( (size_t)newCap * sizeof( int ) );
+		memcpy( grown, ctx->bodyIds, (size_t)ctx->count * sizeof( int ) );
+		if ( ctx->heap )
+		{
+			b3Free( ctx->bodyIds, (size_t)ctx->capacity * sizeof( int ) );
+		}
+		ctx->bodyIds = grown;
+		ctx->capacity = newCap;
+		ctx->heap = true;
+	}
+	ctx->bodyIds[ctx->count++] = otherBody->id;
+	return true;
+}
+
+bool b3VoxelShape_SetCells( b3ShapeId shapeId, const b3VoxelEdit* edits, int count, bool updateBodyMass )
+{
+	b3World* world = b3GetUnlockedWorld( shapeId.world0 );
+	if ( world == NULL || !b3Shape_IsValid( shapeId ) )
+	{
+		return false;
+	}
+
+	b3Shape* shape = b3GetShape( world, shapeId );
+	if ( shape->type != b3_voxelShape || shape->voxel == NULL )
+	{
+		return false;
+	}
+	if ( edits == NULL || count <= 0 )
+	{
+		return true;
+	}
+
+	world->locked = true;
+
+	// Copy-on-write detach when shared across multiple live shapes.
+	if ( b3AtomicLoadInt( (b3AtomicInt*)&shape->voxel->shapeCount ) > 1 )
+	{
+		b3VoxelData* copy = b3CloneVoxelData( shape->voxel );
+		if ( copy == NULL )
+		{
+			world->locked = false;
+			return false;
+		}
+		b3RetainVoxelData( copy, true );
+		b3DestroyVoxelData( copy );
+		b3ReleaseVoxelData( shape->voxel, true );
+		shape->voxel = copy;
+	}
+
+	b3VoxelData* data = shape->voxel;
+	int minX = data->cellCountX + 1, minY = data->cellCountY + 1, minZ = data->cellCountZ + 1;
+	int maxX = -2, maxY = -2, maxZ = -2;
+	for ( int i = 0; i < count; ++i )
+	{
+		int x = (int)edits[i].x;
+		int y = (int)edits[i].y;
+		int z = (int)edits[i].z;
+		if ( x < -1 || x > data->cellCountX || y < -1 || y > data->cellCountY || z < -1 || z > data->cellCountZ )
+		{
+			continue;
+		}
+		minX = b3MinInt( minX, x );
+		minY = b3MinInt( minY, y );
+		minZ = b3MinInt( minZ, z );
+		maxX = b3MaxInt( maxX, x );
+		maxY = b3MaxInt( maxY, y );
+		maxZ = b3MaxInt( maxZ, z );
+	}
+
+	if ( maxX < minX )
+	{
+		world->locked = false;
+		return true;
+	}
+
+	bool wasEmpty = data->solidCellCount == 0;
+	b3VoxelData_SetCells( data, edits, count );
+	bool isEmpty = data->solidCellCount == 0;
+
+	shape->localCentroid = b3GetShapeCentroid( shape );
+	shape->aabbMargin = b3ComputeShapeMargin( shape );
+
+	b3Body* body = b3Array_Get( world->bodies, shape->bodyId );
+	b3WorldTransform bodyTransform = b3GetBodyTransformQuick( world, body );
+	b3AABB newAABB = b3ComputeFatShapeAABB( shape, bodyTransform, B3_SPECULATIVE_DISTANCE );
+	shape->aabb = newAABB;
+
+	if ( shape->proxyKey != B3_NULL_INDEX )
+	{
+		b3AABB* fatAABB = world->fatAABBs.data + shape->id;
+		if ( !b3AABB_Contains( *fatAABB, newAABB ) || ( wasEmpty != isEmpty ) )
+		{
+			b3BodyType proxyType = B3_PROXY_TYPE( shape->proxyKey );
+			b3UpdateShapeAABBs( shape, fatAABB, bodyTransform, proxyType );
+			b3BroadPhase_MoveProxy( &world->broadPhase, shape->proxyKey, *fatAABB );
+		}
+	}
+
+	// Build world dirtyAABB inflated by (B3_SPECULATIVE_DISTANCE + B3_CONTACT_RECYCLE_DISTANCE).
+	float h = data->cellSize;
+	float extra = B3_SPECULATIVE_DISTANCE + B3_CONTACT_RECYCLE_DISTANCE;
+	b3Vec3 extraVec = { extra, extra, extra };
+	b3AABB localDirty = {
+		{ data->origin.x + (float)minX * h, data->origin.y + (float)minY * h, data->origin.z + (float)minZ * h },
+		{ data->origin.x + (float)( maxX + 1 ) * h, data->origin.y + (float)( maxY + 1 ) * h,
+		  data->origin.z + (float)( maxZ + 1 ) * h },
+	};
+	b3Transform rot = { b3Vec3_zero, bodyTransform.q };
+	b3Vec3 dc = b3AABB_Center( localDirty );
+	b3Vec3 de = b3AABB_Extents( localDirty );
+	b3Matrix3 rm = b3MakeMatrixFromQuat( rot.q );
+	b3Vec3 rc = b3MulMV( rm, dc );
+	b3Vec3 re = {
+		b3AbsFloat( rm.cx.x ) * de.x + b3AbsFloat( rm.cy.x ) * de.y + b3AbsFloat( rm.cz.x ) * de.z,
+		b3AbsFloat( rm.cx.y ) * de.x + b3AbsFloat( rm.cy.y ) * de.y + b3AbsFloat( rm.cz.y ) * de.z,
+		b3AbsFloat( rm.cx.z ) * de.x + b3AbsFloat( rm.cy.z ) * de.y + b3AbsFloat( rm.cz.z ) * de.z,
+	};
+	b3AABB rotDirty = { b3Sub( b3Sub( rc, re ), extraVec ), b3Add( b3Add( rc, re ), extraVec ) };
+	b3AABB worldDirtyAABB = b3OffsetAABB( rotDirty, bodyTransform.p );
+
+	// Selectively invalidate contact recycling on contacts overlapping worldDirtyAABB.
+	int sId = shape->id;
+	int contactKey = body->headContactKey;
+	while ( contactKey != B3_NULL_INDEX )
+	{
+		int contactId = contactKey >> 1;
+		int edgeIndex = contactKey & 1;
+		b3Contact* contact = b3Array_Get( world->contacts, contactId );
+		contactKey = contact->edges[edgeIndex].nextKey;
+
+		if ( contact->shapeIdA == sId || contact->shapeIdB == sId )
+		{
+			int otherShapeId = ( contact->shapeIdA == sId ) ? contact->shapeIdB : contact->shapeIdA;
+			b3Shape* otherShape = b3Array_Get( world->shapes, otherShapeId );
+			if ( b3AABB_Overlaps( otherShape->aabb, worldDirtyAABB ) )
+			{
+				contact->flags &= ~( b3_relativeTransformValid | b3_simRecycled | b3_simRecycleHint );
+			}
+		}
+	}
+
+	// Collect and wake dynamic/kinematic bodies overlapping worldDirtyAABB (leaves distant sleepers asleep).
+	int stackIds[64];
+	b3VoxelWakeContext wakeCtx = {
+		.world = world,
+		.dirtyAABB = worldDirtyAABB,
+		.ignoreBodyId = body->id,
+		.bodyIds = stackIds,
+		.count = 0,
+		.capacity = 64,
+		.heap = false,
+	};
+	b3DynamicTree_Query( world->broadPhase.trees + b3_dynamicBody, worldDirtyAABB, B3_DEFAULT_MASK_BITS, false,
+						 b3VoxelWakeQueryCallback, &wakeCtx );
+	b3DynamicTree_Query( world->broadPhase.trees + b3_kinematicBody, worldDirtyAABB, B3_DEFAULT_MASK_BITS, false,
+						 b3VoxelWakeQueryCallback, &wakeCtx );
+
+	for ( int i = 0; i < wakeCtx.count; ++i )
+	{
+		b3Body* otherBody = b3Array_Get( world->bodies, wakeCtx.bodyIds[i] );
+		b3WakeBody( world, otherBody );
+	}
+	if ( wakeCtx.heap )
+	{
+		b3Free( wakeCtx.bodyIds, (size_t)wakeCtx.capacity * sizeof( int ) );
+	}
+
+	if ( body->type == b3_dynamicBody )
+	{
+		if ( updateBodyMass )
+		{
+			b3UpdateBodyMassData( world, body );
+			b3WakeBody( world, body );
+		}
+		else if ( ( body->flags & b3_dirtyMass ) == 0 )
+		{
+			body->flags |= b3_dirtyMass;
+			b3SyncBodyFlags( world, body );
+		}
+	}
+
+	b3ValidateSolverSets( world );
+	world->locked = false;
+	return true;
 }
 
 void b3Shape_SetSphere( b3ShapeId shapeId, const b3Sphere* sphere )
@@ -2989,6 +3297,11 @@ b3TOIOutput b3ShapeTimeOfImpact( b3Shape* shapeA, b3Shape* shapeB, b3Sweep* swee
 		return context.toiOutput;
 	}
 
+	if ( typeA == b3_voxelShape )
+	{
+		return b3VoxelTimeOfImpact( shapeA->voxel, shapeB, sweepA, sweepB, maxFraction );
+	}
+
 	B3_ASSERT( shapeB->type != b3_compoundShape && shapeB->type != b3_meshShape && shapeB->type != b3_heightShape );
 
 	b3TOIInput input;
@@ -3044,6 +3357,17 @@ uint64_t b3GetShapeUserMaterialId( const b3Shape* shape, int childIndex, int tri
 	else if ( shape->type == b3_heightShape )
 	{
 		materialIndex = b3GetHeightFieldMaterial( shape->heightField, triangleIndex );
+	}
+	else if ( shape->type == b3_voxelShape )
+	{
+		if ( shape->voxel->brickMaterials != NULL )
+		{
+			int gx, gy, gz, fc;
+			if ( b3UnpackVoxelHit( shape->voxel, triangleIndex, &gx, &gy, &gz, &fc ) )
+			{
+				materialIndex = (int)shape->voxel->brickMaterials[b3VoxelDirIndex( shape->voxel, gx >> 3, gy >> 3, gz >> 3 )];
+			}
+		}
 	}
 	else if ( shape->type == b3_compoundShape )
 	{

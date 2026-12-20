@@ -9,6 +9,7 @@
 #include "manifold.h"
 #include "physics_world.h"
 #include "shape.h"
+#include "voxel.h"
 #include "solver_set.h"
 #include "table.h"
 
@@ -137,6 +138,11 @@ void b3InitializeContactRegisters( void )
 		b3AddType( b3_heightShape, b3_sphereShape );
 		b3AddType( b3_heightShape, b3_capsuleShape );
 		b3AddType( b3_heightShape, b3_hullShape );
+		b3AddType( b3_voxelShape, b3_sphereShape );
+		b3AddType( b3_voxelShape, b3_capsuleShape );
+		b3AddType( b3_voxelShape, b3_hullShape );
+		b3AddType( b3_compoundShape, b3_voxelShape );
+		b3AddType( b3_voxelShape, b3_voxelShape );
 		s_initialized = true;
 	}
 }
@@ -281,7 +287,8 @@ void b3CreateContact( b3World* world, b3Shape* shapeA, b3Shape* shapeB, int chil
 	contact->encodedBodySimA = b3EncodeBodySimIndex( bodyA );
 	contact->encodedBodySimB = b3EncodeBodySimIndex( bodyB );
 
-	if ( shapeA->type == b3_meshShape || shapeA->type == b3_heightShape )
+	if ( shapeA->type == b3_meshShape || shapeA->type == b3_heightShape || shapeA->type == b3_voxelShape ||
+		 shapeB->type == b3_voxelShape )
 	{
 		contact->flags |= b3_simMeshContact;
 	}
@@ -295,7 +302,8 @@ void b3CreateContact( b3World* world, b3Shape* shapeA, b3Shape* shapeB, int chil
 	}
 
 	// todo impose these restrictions to make life easier
-	B3_ASSERT( shapeB->type == b3_sphereShape || shapeB->type == b3_capsuleShape || shapeB->type == b3_hullShape );
+	B3_ASSERT( shapeB->type == b3_sphereShape || shapeB->type == b3_capsuleShape || shapeB->type == b3_hullShape ||
+			   ( shapeB->type == b3_voxelShape && ( shapeA->type == b3_compoundShape || shapeA->type == b3_voxelShape ) ) );
 	// B3_ASSERT( bodyB->type != b3_staticBody );
 
 	// Is either body static?
@@ -840,7 +848,39 @@ bool b3UpdateContact( b3World* world, int workerIndex, b3Contact* contact, b3Sha
 			childShapeA.materialCount = 1;
 		}
 
-		if ( child.type == b3_capsuleShape )
+		if ( shapeB->type == b3_voxelShape )
+		{
+			bool enableSpeculative = ( contact->flags & b3_enableSpeculativePoints ) != 0;
+			if ( child.type == b3_capsuleShape )
+			{
+				childShapeA.capsule = child.capsule;
+				touching = b3ComputeVoxelManifolds( world, contact, shapeB, transformB, &childShapeA, transformA,
+													enableSpeculative, true, arena );
+			}
+			else if ( child.type == b3_hullShape )
+			{
+				childShapeA.hull = child.hull;
+				b3WorldTransform xfChild = b3MulWorldTransforms( xfA, child.transform );
+				touching = b3ComputeVoxelManifolds( world, contact, shapeB, transformB, &childShapeA, &xfChild,
+													enableSpeculative, true, arena );
+			}
+			else if ( child.type == b3_sphereShape )
+			{
+				childShapeA.sphere = child.sphere;
+				touching = b3ComputeVoxelManifolds( world, contact, shapeB, transformB, &childShapeA, transformA,
+													enableSpeculative, true, arena );
+			}
+			else
+			{
+				// Compound mesh child vs voxel shape is unsupported.
+				if ( contact->manifoldCount > 0 )
+				{
+					b3ResizeContactManifolds( world, contact, 0 );
+				}
+				touching = false;
+			}
+		}
+		else if ( child.type == b3_capsuleShape )
 		{
 			childShapeA.capsule = child.capsule;
 			if ( shapeB->type == b3_hullShape )
@@ -915,6 +955,22 @@ bool b3UpdateContact( b3World* world, int workerIndex, b3Contact* contact, b3Sha
 				mp->anchorA = b3Add( mp->anchorA, offset );
 			}
 		}
+	}
+	else if ( shapeA->type == b3_voxelShape )
+	{
+		bool enableSpeculative = ( contact->flags & b3_enableSpeculativePoints ) != 0;
+		if ( shapeB->type == b3_voxelShape )
+		{
+			touching = b3ComputeVoxelPairManifolds( world, contact, shapeA, transformA, shapeB, transformB,
+													enableSpeculative, arena );
+		}
+		else
+		{
+			touching = b3ComputeVoxelManifolds( world, contact, shapeA, transformA, shapeB, transformB,
+												enableSpeculative, false, arena );
+		}
+
+		B3_ASSERT( ( touching == true && contact->manifoldCount > 0 ) || ( touching == false && contact->manifoldCount == 0 ) );
 	}
 	else if ( shapeA->type == b3_meshShape || shapeA->type == b3_heightShape )
 	{

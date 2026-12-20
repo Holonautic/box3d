@@ -24,6 +24,7 @@
 #include "shape.h"
 #include "solver_set.h"
 #include "table.h"
+#include "voxel.h"
 
 #include "box3d/box3d.h"
 #include "box3d/collision.h"
@@ -33,7 +34,7 @@
 
 // Snapshot image magic 'BNS3' and version
 #define B3_SNAP_MAGIC 0x33534E42u
-#define B3_SNAP_VERSION 12u // body motion lock removal
+#define B3_SNAP_VERSION 13u // b3_voxelShape support
 
 #define B3_SNAP_FLAG_VALIDATION 0x1u
 #define B3_SNAP_FLAG_DOUBLE_PRECISION 0x2u
@@ -627,6 +628,36 @@ static void b3SerShapes( b3RecBuffer* buf, b3World* world, b3Recording* rec )
 				b3SnapW_U32( buf, gid );
 				break;
 			}
+			case b3_voxelShape:
+			{
+				b3SnapW_I32( buf, (int)b3_voxelShape );
+				const b3VoxelData* v = src->voxel;
+				b3VoxelDef vdef = b3DefaultVoxelDef();
+				vdef.origin = v->origin;
+				vdef.cellSize = v->cellSize;
+				vdef.cellCountX = v->cellCountX;
+				vdef.cellCountY = v->cellCountY;
+				vdef.cellCountZ = v->cellCountZ;
+				vdef.initialBrickCapacity = v->brickPoolCapacity > 2 ? v->brickPoolCapacity - 2 : 0;
+				b3SnapW_Bytes( buf, &vdef, sizeof( b3VoxelDef ) );
+				b3SnapW_I32( buf, v->solidCellCount );
+				b3SnapW_Bytes( buf, &v->tightLocalAABB, sizeof( b3AABB ) );
+				b3SnapW_I32( buf, v->brickPoolCount );
+				b3SnapW_I32( buf, v->freeBrickHead );
+				int dirCount = v->dirStrideZ * ( v->brickCountZ + 2 );
+				b3SnapW_I32( buf, dirCount );
+				b3SnapW_Bytes( buf, v->directory, (size_t)dirCount * sizeof( uint16_t ) );
+				b3SnapW_Bytes( buf, v->solidBricks, (size_t)v->maskWordCount * sizeof( uint64_t ) );
+				b3SnapW_Bytes( buf, v->surfaceBricks, (size_t)v->maskWordCount * sizeof( uint64_t ) );
+				b3SnapW_Bytes( buf, v->bricks, (size_t)v->brickPoolCount * sizeof( b3VoxelBrick ) );
+				uint8_t hasMats = v->brickMaterials != NULL ? 1u : 0u;
+				b3SnapW_Bytes( buf, &hasMats, 1 );
+				if ( hasMats )
+				{
+					b3SnapW_Bytes( buf, v->brickMaterials, (size_t)dirCount * sizeof( uint8_t ) );
+				}
+				break;
+			}
 			default:
 				// A live shape must have a known geometry type. Fail loudly rather than emit a shape
 				// with no geometry that would silently lose its collision on restore.
@@ -813,6 +844,55 @@ static void b3DesShapes( b3SnapReader* r, b3World* world, b3RecReader* rdr )
 				dst->compound = (const b3CompoundData*)slot->bytes;
 				break;
 			}
+			case b3_voxelShape:
+			{
+				b3VoxelDef vdef;
+				b3SnapR_Bytes( r, &vdef, sizeof( b3VoxelDef ) );
+				int solidCellCount = b3SnapR_I32( r );
+				b3AABB tightLocalAABB;
+				b3SnapR_Bytes( r, &tightLocalAABB, sizeof( b3AABB ) );
+				int poolCount = b3SnapR_I32( r );
+				int freeHead = b3SnapR_I32( r );
+				int dirCount = b3SnapR_I32( r );
+				if ( !r->ok || poolCount < 2 || dirCount <= 0 )
+				{
+					r->ok = false;
+					break;
+				}
+				vdef.initialBrickCapacity = poolCount > 2 ? poolCount - 2 : 0;
+				vdef.internalValue = B3_SECRET_COOKIE;
+				b3VoxelData* v = b3CreateVoxelData( &vdef );
+				if ( v == NULL || dirCount != v->dirStrideZ * ( v->brickCountZ + 2 ) || poolCount > v->brickPoolCapacity )
+				{
+					b3DestroyVoxelData( v );
+					r->ok = false;
+					break;
+				}
+				v->solidCellCount = solidCellCount;
+				v->tightLocalAABB = tightLocalAABB;
+				v->brickPoolCount = poolCount;
+				v->freeBrickHead = freeHead;
+				b3SnapR_Bytes( r, v->directory, (size_t)dirCount * sizeof( uint16_t ) );
+				b3SnapR_Bytes( r, v->solidBricks, (size_t)v->maskWordCount * sizeof( uint64_t ) );
+				b3SnapR_Bytes( r, v->surfaceBricks, (size_t)v->maskWordCount * sizeof( uint64_t ) );
+				b3SnapR_Bytes( r, v->bricks, (size_t)poolCount * sizeof( b3VoxelBrick ) );
+				uint8_t hasMats = 0u;
+				b3SnapR_Bytes( r, &hasMats, 1 );
+				if ( r->ok && hasMats )
+				{
+					v->brickMaterials = (uint8_t*)b3Alloc( (size_t)dirCount * sizeof( uint8_t ) );
+					b3SnapR_Bytes( r, v->brickMaterials, (size_t)dirCount * sizeof( uint8_t ) );
+				}
+				if ( !r->ok )
+				{
+					b3DestroyVoxelData( v );
+					break;
+				}
+				b3RetainVoxelData( v, true );
+				b3DestroyVoxelData( v );
+				dst->voxel = v;
+				break;
+			}
 			default:
 				// Unknown geometry kind means a corrupt or unsupported snapshot. Fail the load instead
 				// of leaving a shape with no geometry.
@@ -994,6 +1074,11 @@ static void b3FreeLiveSimElements( b3World* world )
 		{
 			b3RemoveHullFromDatabase( world, s->hull );
 			s->hull = NULL;
+		}
+		else if ( s->type == b3_voxelShape && s->voxel != NULL )
+		{
+			b3ReleaseVoxelData( s->voxel, true );
+			s->voxel = NULL;
 		}
 		// name / userData / userShape are host-owned; do not free
 	}

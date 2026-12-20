@@ -512,6 +512,58 @@ B3_API const b3CompoundData* b3ValidateCompound( const uint8_t* bytes, int byteC
 /**@}*/ // compound
 
 /**
+ * @addtogroup voxel
+ * @{
+ */
+
+/// Use this to initialize a voxel grid definition.
+B3_API b3VoxelDef b3DefaultVoxelDef( void );
+
+/// Create a sparse 8x8x8-brick voxel grid. Returned handle owns one reference (refCount = 1).
+/// Release with b3DestroyVoxelData.
+B3_API b3VoxelData* b3CreateVoxelData( const b3VoxelDef* def );
+
+/// Release one caller reference to a voxel grid. Frees memory when the last reference (caller
+/// handles and attached shapes) is released. Safe to pass NULL.
+B3_API void b3DestroyVoxelData( b3VoxelData* data );
+
+/// Deep-clone a voxel grid. Returned handle owns one independent reference (refCount = 1).
+B3_API b3VoxelData* b3CloneVoxelData( const b3VoxelData* source );
+
+/// Apply cell edits (including 1-cell halo coordinates in [-1..=cellCount]) to a voxel grid.
+/// Not safe concurrently with readers or other writers on the same b3VoxelData instance.
+B3_API void b3VoxelData_SetCells( b3VoxelData* data, const b3VoxelEdit* edits, int count );
+
+/// Fill a half-open box [x0, x1) x [y0, y1) x [z0, z1) clamped to [-1, cellCount + 1).
+/// Not safe concurrently with readers or other writers on the same b3VoxelData instance.
+B3_API void b3VoxelData_FillBox( b3VoxelData* data, int x0, int y0, int z0, int x1, int y1, int z1, bool solid );
+
+/// Query whether cell (x, y, z) is occupied. Accepts halo coordinates [-1..=cellCount];
+/// returns false outside that range. Thread-safe for concurrent reads.
+B3_API bool b3VoxelData_GetCell( const b3VoxelData* data, int x, int y, int z );
+
+/// Return the 6-bit exposed-face mask (+X=0x01, -X=0x02, +Y=0x04, -Y=0x08, +Z=0x10, -Z=0x20)
+/// for an interior occupied cell (x, y, z), consulting the 1-cell halo. Returns 0 if empty or
+/// outside interior bounds. Thread-safe for concurrent reads.
+B3_API uint8_t b3VoxelData_GetExposedFaces( const b3VoxelData* data, int x, int y, int z );
+
+/// Pack interior cell coordinates (x, y, z) and face code (0..5 cardinal ±X,±Y,±Z, 6 convex edge,
+/// 7 convex corner/interior) into a non-negative int32_t triangleIndex. Returns -1 on invalid input.
+B3_API int32_t b3PackVoxelHit( const b3VoxelData* data, int x, int y, int z, int faceCode );
+
+/// Unpack a triangleIndex produced by b3PackVoxelHit. Returns false if invalid or out of range.
+B3_API bool b3UnpackVoxelHit( const b3VoxelData* data, int32_t packed, int* x, int* y, int* z, int* faceCode );
+
+/// Compute exact analytical mass, center of mass, and full 3x3 inertia tensor for a voxel grid
+/// using the 256-entry brick moment LUT. Thread-safe for concurrent reads.
+B3_API b3MassData b3ComputeVoxelMass( const b3VoxelData* data, float density );
+
+/// Compute the bounding box of a transformed voxel grid (tight occupied interior cell AABB).
+B3_API b3AABB b3ComputeVoxelAABB( const b3VoxelData* data, b3Transform transform );
+
+/**@}*/ // voxel
+
+/**
  * @addtogroup geometry
  * @{
  */
@@ -572,6 +624,9 @@ B3_API bool b3OverlapMesh( const b3Mesh* shape, b3Transform shapeTransform, cons
 /// Overlap shape versus sphere
 B3_API bool b3OverlapSphere( const b3Sphere* shape, b3Transform shapeTransform, const b3ShapeProxy* proxy );
 
+/// Overlap shape versus voxel grid (exact solid interior containment)
+B3_API bool b3OverlapVoxel( const b3VoxelData* data, b3Transform shapeTransform, const b3ShapeProxy* proxy );
+
 /// Ray cast versus sphere in local space. A zero length ray is a point query. Initial overlap
 /// reports a hit at the ray origin with zero fraction and zero normal.
 B3_API b3CastOutput b3RayCastSphere( const b3Sphere* shape, const b3RayCastInput* input );
@@ -598,6 +653,9 @@ B3_API b3CastOutput b3RayCastMesh( const b3Mesh* shape, const b3RayCastInput* in
 /// Ray cast versus height field in local space. A thin surface with no interior, so there is no overlap case.
 B3_API b3CastOutput b3RayCastHeightField( const b3HeightFieldData* shape, const b3RayCastInput* input );
 
+/// Ray cast versus voxel grid in local space (two-level brick 3D-DDA with exact t = 0 solid interior hits).
+B3_API b3CastOutput b3RayCastVoxel( const b3VoxelData* data, const b3RayCastInput* input );
+
 /// Shape cast versus a sphere. Initial overlap is treated as a miss.
 B3_API b3CastOutput b3ShapeCastSphere( const b3Sphere* shape, const b3ShapeCastInput* input );
 
@@ -615,6 +673,9 @@ B3_API b3CastOutput b3ShapeCastMesh( const b3Mesh* shape, const b3ShapeCastInput
 
 /// Shape cast versus a height field. Initial overlap is treated as a miss.
 B3_API b3CastOutput b3ShapeCastHeightField( const b3HeightFieldData* shape, const b3ShapeCastInput* input );
+
+/// Shape cast versus a voxel grid in local space. Initial overlap returns hit=true, fraction=0.
+B3_API b3CastOutput b3ShapeCastVoxel( const b3VoxelData* data, const b3ShapeCastInput* input );
 
 /// Query callback.
 typedef bool b3MeshQueryFcn( b3Vec3 a, b3Vec3 b, b3Vec3 c, int triangleIndex, void* context );

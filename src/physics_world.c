@@ -1760,6 +1760,10 @@ static bool DrawQueryCallback( int proxyId, uint64_t userData, void* context )
 					debugShape.sphere = &shape->sphere;
 					shape->userShape = world->createDebugShape( &debugShape, world->userDebugShapeContext );
 					break;
+				case b3_voxelShape:
+					debugShape.voxel = shape->voxel;
+					shape->userShape = world->createDebugShape( &debugShape, world->userDebugShapeContext );
+					break;
 				default:
 					B3_ASSERT( false );
 					break;
@@ -4741,12 +4745,17 @@ void b3ValidateContacts( b3World* world )
 		if ( contact->flags & b3_simMeshContact )
 		{
 			int cacheCount = contact->meshContact.triangleCache.count;
-			if ( cacheCount > 0 )
+			b3Shape* shapeA = b3Array_Get( world->shapes, contact->shapeIdA );
+			b3Shape* shapeB = b3Array_Get( world->shapes, contact->shapeIdB );
+			if ( shapeA->type == b3_voxelShape || shapeB->type == b3_voxelShape )
+			{
+				B3_ASSERT( cacheCount == 0 );
+			}
+			else if ( cacheCount > 0 )
 			{
 				B3_ASSERT( contact->meshContact.triangleCache.data != NULL );
 				B3_ASSERT( contact->meshContact.triangleCache.capacity >= cacheCount );
 
-				b3Shape* shapeA = b3Array_Get( world->shapes, contact->shapeIdA );
 				if ( shapeA->type == b3_meshShape )
 				{
 					int triangleCount = shapeA->mesh.data->triangleCount;

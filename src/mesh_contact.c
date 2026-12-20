@@ -610,6 +610,11 @@ static int b3ReduceCluster( b3LocalManifoldPoint* points, int count1, b3Vec3 nor
 	return count2;
 }
 
+int b3ReduceManifoldCluster( b3LocalManifoldPoint* points, int count, b3Vec3 normal, const b3Arena* arena )
+{
+	return b3ReduceCluster( points, count, normal, *arena );
+}
+
 typedef struct b3Cluster
 {
 	b3Vec3 manifoldNormal;
