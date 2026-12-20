@@ -812,6 +812,56 @@ static bool b3VoxCastProxyAtBox( const b3ShapeProxy* proxy, b3Vec3 translation, 
 	return false;
 }
 
+static bool b3VoxCastProxyAtFaceRect( const b3ShapeProxy* proxy, b3Vec3 translation, float maxFraction, int wAxis,
+									  int uAxis, int vAxis, float wPlane, float uMin, float uMax, float vMin,
+									  float vMax, b3CastOutput* out )
+{
+	if ( proxy->count == 1 )
+	{
+		b3AABB rect = { b3Vec3_zero, b3Vec3_zero };
+		if ( wAxis == 0 ) { rect.lowerBound.x = wPlane; rect.upperBound.x = wPlane; }
+		else if ( wAxis == 1 ) { rect.lowerBound.y = wPlane; rect.upperBound.y = wPlane; }
+		else { rect.lowerBound.z = wPlane; rect.upperBound.z = wPlane; }
+		if ( uAxis == 0 ) { rect.lowerBound.x = uMin; rect.upperBound.x = uMax; }
+		else if ( uAxis == 1 ) { rect.lowerBound.y = uMin; rect.upperBound.y = uMax; }
+		else { rect.lowerBound.z = uMin; rect.upperBound.z = uMax; }
+		if ( vAxis == 0 ) { rect.lowerBound.x = vMin; rect.upperBound.x = vMax; }
+		else if ( vAxis == 1 ) { rect.lowerBound.y = vMin; rect.upperBound.y = vMax; }
+		else { rect.lowerBound.z = vMin; rect.upperBound.z = vMax; }
+		return b3VoxCastProxyAtBox( proxy, translation, maxFraction, rect, out );
+	}
+
+	b3Vec3 corners[4] = { b3Vec3_zero, b3Vec3_zero, b3Vec3_zero, b3Vec3_zero };
+	for ( int i = 0; i < 4; ++i )
+	{
+		float u = ( i == 1 || i == 2 ) ? uMax : uMin;
+		float v = ( i == 2 || i == 3 ) ? vMax : vMin;
+		if ( wAxis == 0 ) corners[i].x = wPlane;
+		else if ( wAxis == 1 ) corners[i].y = wPlane;
+		else corners[i].z = wPlane;
+		if ( uAxis == 0 ) corners[i].x = u;
+		else if ( uAxis == 1 ) corners[i].y = u;
+		else corners[i].z = u;
+		if ( vAxis == 0 ) corners[i].x = v;
+		else if ( vAxis == 1 ) corners[i].y = v;
+		else corners[i].z = v;
+	}
+	b3ShapeCastPairInput pair = { 0 };
+	pair.proxyA = (b3ShapeProxy){ corners, 4, 0.0f };
+	pair.proxyB = *proxy;
+	pair.transform = b3Transform_identity;
+	pair.translationB = translation;
+	pair.maxFraction = maxFraction;
+	pair.canEncroach = false;
+	b3CastOutput cast = b3ShapeCast( &pair );
+	if ( cast.hit && cast.fraction < maxFraction )
+	{
+		*out = cast;
+		return true;
+	}
+	return false;
+}
+
 b3CastOutput b3ShapeCastVoxel( const b3VoxelData* data, const b3ShapeCastInput* input )
 {
 	b3CastOutput best = { 0 };
@@ -982,8 +1032,15 @@ b3CastOutput b3ShapeCastVoxel( const b3VoxelData* data, const b3ShapeCastInput* 
 				}
 			}
 
-			float wLo = origW + (float)w * h;
-			float wHi = origW + (float)( w + 1 ) * h;
+			float wPlane = origW + (float)( w + ( wSign > 0 ? 1 : 0 ) ) * h;
+			float pMaxW = ( wSign > 0 ) ? ( wAxis == 0 ? startBounds.upperBound.x
+													   : ( wAxis == 1 ? startBounds.upperBound.y : startBounds.upperBound.z ) )
+										: -( wAxis == 0 ? startBounds.lowerBound.x
+														: ( wAxis == 1 ? startBounds.lowerBound.y : startBounds.lowerBound.z ) );
+			if ( pMaxW < (float)wSign * wPlane - 1.0e-5f )
+			{
+				continue;
+			}
 			for ( int vTile = v0All; vTile <= v1All; vTile += 32 )
 			{
 				int vEndTile = b3MinInt( v1All, vTile + 31 );
@@ -1019,21 +1076,21 @@ b3CastOutput b3ShapeCastVoxel( const b3VoxelData* data, const b3ShapeCastInput* 
 							float vMin = origV + (float)( vTile + dv ) * h;
 							float vMax = origV + (float)( vTile + dv1 ) * h;
 
-							b3AABB slab = { b3Vec3_zero, b3Vec3_zero };
-							if ( wAxis == 0 ) { slab.lowerBound.x = wLo; slab.upperBound.x = wHi; }
-							else if ( wAxis == 1 ) { slab.lowerBound.y = wLo; slab.upperBound.y = wHi; }
-							else { slab.lowerBound.z = wLo; slab.upperBound.z = wHi; }
-							if ( uAxis == 0 ) { slab.lowerBound.x = uMin; slab.upperBound.x = uMax; }
-							else if ( uAxis == 1 ) { slab.lowerBound.y = uMin; slab.upperBound.y = uMax; }
-							else { slab.lowerBound.z = uMin; slab.upperBound.z = uMax; }
-							if ( vAxis == 0 ) { slab.lowerBound.x = vMin; slab.upperBound.x = vMax; }
-							else if ( vAxis == 1 ) { slab.lowerBound.y = vMin; slab.upperBound.y = vMax; }
-							else { slab.lowerBound.z = vMin; slab.upperBound.z = vMax; }
+							b3AABB rect = { b3Vec3_zero, b3Vec3_zero };
+							if ( wAxis == 0 ) { rect.lowerBound.x = wPlane; rect.upperBound.x = wPlane; }
+							else if ( wAxis == 1 ) { rect.lowerBound.y = wPlane; rect.upperBound.y = wPlane; }
+							else { rect.lowerBound.z = wPlane; rect.upperBound.z = wPlane; }
+							if ( uAxis == 0 ) { rect.lowerBound.x = uMin; rect.upperBound.x = uMax; }
+							else if ( uAxis == 1 ) { rect.lowerBound.y = uMin; rect.upperBound.y = uMax; }
+							else { rect.lowerBound.z = uMin; rect.upperBound.z = uMax; }
+							if ( vAxis == 0 ) { rect.lowerBound.x = vMin; rect.upperBound.x = vMax; }
+							else if ( vAxis == 1 ) { rect.lowerBound.y = vMin; rect.upperBound.y = vMax; }
+							else { rect.lowerBound.z = vMin; rect.upperBound.z = vMax; }
 
-							b3AABB expSlab = { b3Sub( slab.lowerBound, pExtents ), b3Add( slab.upperBound, pExtents ) };
+							b3AABB expRect = { b3Sub( rect.lowerBound, pExtents ), b3Add( rect.upperBound, pExtents ) };
 							float tSlab = 0.0f;
 							int fSlab = d;
-							if ( !b3VoxSlabSegmentHit( expSlab, pCenter, input->translation, maxFraction, &tSlab, &fSlab ) )
+							if ( !b3VoxSlabSegmentHit( expRect, pCenter, input->translation, maxFraction, &tSlab, &fSlab ) )
 							{
 								continue;
 							}
@@ -1043,16 +1100,33 @@ b3CastOutput b3ShapeCastVoxel( const b3VoxelData* data, const b3ShapeCastInput* 
 							}
 
 							b3CastOutput cand = { 0 };
-							if ( b3VoxCastProxyAtBox( &input->proxy, input->translation, maxFraction, slab, &cand ) )
+							if ( b3VoxCastProxyAtFaceRect( &input->proxy, input->translation, maxFraction, wAxis, uAxis,
+														   vAxis, wPlane, uMin, uMax, vMin, vMax, &cand ) )
 							{
-								maxFraction = cand.fraction;
-								best = cand;
+								if ( cand.fraction > 0.0f &&
+									 b3Dot( cand.normal, b3_voxelFaceNormals[d] ) <= 1.0e-3f )
+								{
+									continue;
+								}
 								int hitC[3];
 								hitC[wAxis] = w;
 								float pu = uAxis == 0 ? cand.point.x : ( uAxis == 1 ? cand.point.y : cand.point.z );
 								float pv = vAxis == 0 ? cand.point.x : ( vAxis == 1 ? cand.point.y : cand.point.z );
 								hitC[uAxis] = b3ClampInt( (int)floorf( ( pu - origU ) * invH ), uTile + du0, uTile + du0 + runLen - 1 );
 								hitC[vAxis] = b3ClampInt( (int)floorf( ( pv - origV ) * invH ), vTile + dv, vTile + dv1 - 1 );
+								int sx = cand.normal.x > 1.0e-3f ? 1 : ( cand.normal.x < -1.0e-3f ? -1 : 0 );
+								int sy = cand.normal.y > 1.0e-3f ? 1 : ( cand.normal.y < -1.0e-3f ? -1 : 0 );
+								int sz = cand.normal.z > 1.0e-3f ? 1 : ( cand.normal.z < -1.0e-3f ? -1 : 0 );
+								if ( cand.fraction > 0.0f && ( sx != 0 || sy != 0 || sz != 0 ) )
+								{
+									uint8_t fmask = b3VoxelCellExposedMaskFast( data, hitC[0], hitC[1], hitC[2] );
+									if ( !b3VoxelVoronoiActive( data, hitC[0], hitC[1], hitC[2], fmask, sx, sy, sz ) )
+									{
+										continue;
+									}
+								}
+								maxFraction = cand.fraction;
+								best = cand;
 								int hitFace = cand.fraction > 0.0f ? b3VoxelFaceCodeFromNormal( cand.normal ) : fSlab;
 								int dIdx = b3VoxelDirIndex( data, hitC[0] >> 3, hitC[1] >> 3, hitC[2] >> 3 );
 								best.triangleIndex = b3PackVoxelHit( data, hitC[0], hitC[1], hitC[2], hitFace );

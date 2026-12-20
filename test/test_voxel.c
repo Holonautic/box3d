@@ -946,6 +946,136 @@ static int TestAuditRegressions( void )
 		b3DestroyVoxelData( v );
 	}
 
+	// [SLAB-BACKFACE] 1-cell-thick slabs along Y/X/Z (plus rotated hull) must never emit opposing back-face pulls,
+	// while deep penetration into a thick wall still resolves outward.
+	{
+		b3BoxHull box = b3MakeBoxHull( 0.05f, 0.05f, 0.05f );
+		b3Shape boxShape = { 0 };
+		boxShape.type = b3_hullShape;
+		boxShape.hull = &box.base;
+
+		// Horizontal 1-cell floor at y = 12 ([1.20, 1.30]), resting/approaching box above and rotated 45 deg.
+		b3VoxelDef vdef = b3DefaultVoxelDef();
+		vdef.cellSize = 0.1f; vdef.cellCountX = 16; vdef.cellCountY = 24; vdef.cellCountZ = 16;
+		b3VoxelData* floorV = b3CreateVoxelData( &vdef );
+		b3VoxelData_FillBox( floorV, 2, 12, 2, 14, 13, 14, true );
+
+		b3Manifold m[B3_MAX_MANIFOLDS];
+		b3Transform aboveXf = { { 0.8f, 1.355f, 0.8f }, b3Quat_identity };
+		int mc = b3CollideVoxelAndShape( m, B3_MAX_MANIFOLDS, floorV, &boxShape, aboveXf, true );
+		ENSURE( mc >= 1 );
+		for ( int i = 0; i < mc; ++i ) ENSURE( m[i].normal.y > 0.5f );
+
+		// Slightly penetrated from above (center = 1.29, inside the 1-cell slab closer to +Y).
+		b3Transform penTopXf = { { 0.8f, 1.29f, 0.8f }, b3Quat_identity };
+		mc = b3CollideVoxelAndShape( m, B3_MAX_MANIFOLDS, floorV, &boxShape, penTopXf, true );
+		ENSURE( mc >= 1 );
+		for ( int i = 0; i < mc; ++i ) ENSURE( m[i].normal.y > 0.5f );
+
+		// Rotated 45 degrees resting above the 1-cell slab.
+		b3Transform rotXf = { { 0.8f, 1.372f, 0.8f }, b3MakeQuatFromAxisAngle( (b3Vec3){ 0.0f, 0.0f, 1.0f }, 0.78539816f ) };
+		mc = b3CollideVoxelAndShape( m, B3_MAX_MANIFOLDS, floorV, &boxShape, rotXf, true );
+		ENSURE( mc >= 1 );
+		for ( int i = 0; i < mc; ++i ) ENSURE( m[i].normal.y > 0.5f );
+
+		// Dynamic drop onto 1-cell slab settles cleanly on top (y == 1.35).
+		{
+			b3WorldDef wdef = b3DefaultWorldDef();
+			wdef.gravity = (b3Vec3){ 0.0f, -9.81f, 0.0f };
+			b3WorldId w = b3CreateWorld( &wdef );
+			b3BodyDef sb = b3DefaultBodyDef();
+			b3ShapeDef sd = b3DefaultShapeDef();
+			b3CreateVoxelShape( b3CreateBody( w, &sb ), &sd, floorV );
+			b3BodyDef db = b3DefaultBodyDef();
+			db.type = b3_dynamicBody;
+			db.position = (b3Pos){ 0.8, 1.65, 0.8 };
+			b3ShapeDef dsd = b3DefaultShapeDef(); dsd.density = 500.0f;
+			b3BodyId b = b3CreateBody( w, &db );
+			b3CreateHullShape( b, &dsd, &box.base );
+			for ( int s = 0; s < 144; ++s ) b3World_Step( w, 1.0f / 72.0f, 4 );
+			double y = b3Body_GetPosition( b ).y;
+			ENSURE_SMALL( (float)( y - 1.35 ), 0.02f );
+			b3DestroyWorld( w );
+		}
+		b3DestroyVoxelData( floorV );
+
+		// Vertical 1-cell wall along X (x = 8) and Z (z = 8).
+		b3VoxelData* wallX = b3CreateVoxelData( &vdef );
+		b3VoxelData_FillBox( wallX, 8, 2, 2, 9, 14, 14, true );
+		mc = b3CollideVoxelAndShape( m, B3_MAX_MANIFOLDS, wallX, &boxShape, (b3Transform){ { 0.745f, 0.8f, 0.8f }, b3Quat_identity }, true );
+		ENSURE( mc >= 1 );
+		for ( int i = 0; i < mc; ++i ) ENSURE( m[i].normal.x < -0.5f );
+		mc = b3CollideVoxelAndShape( m, B3_MAX_MANIFOLDS, wallX, &boxShape, (b3Transform){ { 0.81f, 0.8f, 0.8f }, b3Quat_identity }, true );
+		ENSURE( mc >= 1 );
+		for ( int i = 0; i < mc; ++i ) ENSURE( m[i].normal.x < -0.5f );
+		b3DestroyVoxelData( wallX );
+
+		b3VoxelData* wallZ = b3CreateVoxelData( &vdef );
+		b3VoxelData_FillBox( wallZ, 2, 2, 8, 14, 14, 9, true );
+		mc = b3CollideVoxelAndShape( m, B3_MAX_MANIFOLDS, wallZ, &boxShape, (b3Transform){ { 0.8f, 0.8f, 0.955f }, b3Quat_identity }, true );
+		ENSURE( mc >= 1 );
+		for ( int i = 0; i < mc; ++i ) ENSURE( m[i].normal.z > 0.5f );
+		mc = b3CollideVoxelAndShape( m, B3_MAX_MANIFOLDS, wallZ, &boxShape, (b3Transform){ { 0.8f, 0.8f, 0.89f }, b3Quat_identity }, true );
+		ENSURE( mc >= 1 );
+		for ( int i = 0; i < mc; ++i ) ENSURE( m[i].normal.z > 0.5f );
+		b3DestroyVoxelData( wallZ );
+
+		// Deep penetration into a thick wall still resolves outward.
+		b3VoxelData* thick = b3CreateVoxelData( &vdef );
+		b3VoxelData_FillBox( thick, 0, 0, 0, 16, 13, 16, true );
+		mc = b3CollideVoxelAndShape( m, B3_MAX_MANIFOLDS, thick, &boxShape, (b3Transform){ { 0.8f, 1.19f, 0.8f }, b3Quat_identity }, true );
+		ENSURE( mc >= 1 && m[0].normal.y > 0.5f && m[0].points[0].separation < -0.1f );
+		b3DestroyVoxelData( thick );
+	}
+
+	// [SHAPECAST-SEAM] b3ShapeCastVoxel must not hit unexposed internal slab edges across a filled halo seam,
+	// while still hitting real exposed faces and exposed convex edges.
+	{
+		b3VoxelDef vdef = b3DefaultVoxelDef();
+		vdef.cellSize = 0.1f; vdef.cellCountX = 16; vdef.cellCountY = 16; vdef.cellCountZ = 16;
+		b3VoxelData* v = b3CreateVoxelData( &vdef );
+		// Floor slab at y = 0 ([0.0, 0.1]) spanning z = [4..16) (so z = 4 exposes NEG_Z at z = 0.4),
+		// with solid -X halo at x = -1, y = 0, z = [4..16) so x = 0 seam is completely filled.
+		b3VoxelData_FillBox( v, 0, 0, 4, 16, 1, 16, true );
+		b3VoxelData_FillBox( v, -1, 0, 4, 0, 1, 16, true );
+
+		// Rounded cuboid sweeping +X/+Z above y = 0.1 across x = 0.0 seam while overlapping z = [0.4..0.5] behind z = 0.4.
+		b3Vec3 lo = { -0.45f, 0.102f, 0.45f };
+		b3Vec3 hi = { -0.01f, 0.69f, 0.89f };
+		b3Vec3 boxPts[8] = {
+			{ lo.x, lo.y, lo.z }, { hi.x, lo.y, lo.z }, { lo.x, hi.y, lo.z }, { hi.x, hi.y, lo.z },
+			{ lo.x, lo.y, hi.z }, { hi.x, lo.y, hi.z }, { lo.x, hi.y, hi.z }, { hi.x, hi.y, hi.z },
+		};
+		b3ShapeCastInput sweepSeam = { { boxPts, 8, 0.002f }, { 0.34f, 0.0f, 0.06f }, 1.0f, false };
+		b3CastOutput seamOut = b3ShapeCastVoxel( v, &sweepSeam );
+		ENSURE( !seamOut.hit );
+
+		// Sweeping diagonally across the filled x = 0 seam INTO the real exposed NEG_Z face at z = 0.4 still hits cleanly.
+		b3Vec3 aLo = { -0.20f, 0.01f, 0.15f };
+		b3Vec3 aHi = { 0.05f, 0.09f, 0.35f };
+		b3Vec3 hitPts[8] = {
+			{ aLo.x, aLo.y, aLo.z }, { aHi.x, aLo.y, aLo.z }, { aLo.x, aHi.y, aLo.z }, { aHi.x, aHi.y, aLo.z },
+			{ aLo.x, aLo.y, aHi.z }, { aHi.x, aLo.y, aHi.z }, { aLo.x, aHi.y, aHi.z }, { aHi.x, aHi.y, aHi.z },
+		};
+		b3ShapeCastInput sweepFace = { { hitPts, 8, 0.002f }, { 0.15f, 0.0f, 0.20f }, 1.0f, false };
+		b3CastOutput faceOut = b3ShapeCastVoxel( v, &sweepFace );
+		ENSURE( faceOut.hit && faceOut.normal.z < -0.9f );
+
+		// Clearing the -X halo exposes the (-X, -Z) convex edge; sweeping toward it still hits.
+		b3VoxelData_FillBox( v, -1, 0, 4, 0, 1, 16, false );
+		b3Vec3 eLo = { -0.20f, 0.01f, 0.20f };
+		b3Vec3 eHi = { -0.05f, 0.09f, 0.35f };
+		b3Vec3 edgePts[8] = {
+			{ eLo.x, eLo.y, eLo.z }, { eHi.x, eLo.y, eLo.z }, { eLo.x, eHi.y, eLo.z }, { eHi.x, eHi.y, eLo.z },
+			{ eLo.x, eLo.y, eHi.z }, { eHi.x, eLo.y, eHi.z }, { eLo.x, eHi.y, eHi.z }, { eHi.x, eHi.y, eHi.z },
+		};
+		b3ShapeCastInput sweepEdge = { { edgePts, 8, 0.002f }, { 0.15f, 0.0f, 0.15f }, 1.0f, false };
+		b3CastOutput edgeOut = b3ShapeCastVoxel( v, &sweepEdge );
+		ENSURE( edgeOut.hit && edgeOut.normal.x < -0.1f && edgeOut.normal.z < -0.1f );
+
+		b3DestroyVoxelData( v );
+	}
+
 	return 0;
 }
 
