@@ -517,7 +517,7 @@ void b3WarmStartWeldJoint( b3JointSim* base, b3StepContext* context );
 void b3WarmStartWheelJoint( b3JointSim* base, b3StepContext* context );
 
 void b3SolveDistanceJoint( b3JointSim* base, b3StepContext* context, bool useBias );
-void b3SolveMotorJoint( b3JointSim* base, b3StepContext* context, bool useBias );
+void b3SolveMotorJoint( b3JointSim* base, b3StepContext* context );
 void b3SolveMoverJoint( b3JointSim* base, b3StepContext* context );
 void b3SolveMotionLockJoint( b3JointSim* base, b3StepContext* context, bool useBias );
 void b3SolvePogoJoint( b3JointSim* base, b3StepContext* context, bool useBias );

@@ -1011,7 +1011,7 @@ int b3CollideMoverAbove( b3PlaneResult* planes, int planeCapacity, const b3Shape
 
 		case b3_meshShape:
 		{
-			bool upright = transform.q.v.x == 0.0f && transform.q.v.y == 0.0f && transform.q.v.z == 0.0f && transform.q.s == 1.0f;
+			bool upright = transform.q.v.x == 0.0f && transform.q.v.y == 0.0f && transform.q.v.z == 0.0f && b3AbsFloat( transform.q.s ) == 1.0f;
 			float localMinY = upright && minY > -FLT_MAX ? minY - transform.p.y : -FLT_MAX;
 			planeCount = b3CollideMoverAndMeshAbove( planes, planeCapacity, &shape->mesh, &localMover, localMinY );
 		}

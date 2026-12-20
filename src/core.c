@@ -40,21 +40,31 @@ _Static_assert( B3_MAX_MANIFOLD_POINTS >= 4, "B3_MAX_MANIFOLD_POINTS must be at 
 
 // This allows the user to change the length units at runtime
 static float b3_lengthUnitsPerMeter = 1.0f;
+static float b3_linearSlop = 0.005f;
+static float b3_speculativeDistance = 0.02f;
+static float b3_meshRestOffset = 0.005f;
+static float b3_scaledLinearSlop = 0.005f;
+static float b3_scaledSpeculativeDistance = 0.02f;
+static float b3_scaledMeshRestOffset = 0.005f;
+
+static void b3UpdateScaledTolerances( void )
+{
+	b3_scaledLinearSlop = b3_linearSlop * b3_lengthUnitsPerMeter;
+	b3_scaledSpeculativeDistance = b3_speculativeDistance * b3_lengthUnitsPerMeter;
+	b3_scaledMeshRestOffset = b3_meshRestOffset * b3_lengthUnitsPerMeter;
+}
 
 void b3SetLengthUnitsPerMeter( float lengthUnits )
 {
 	B3_CHECK_INPUT( b3IsValidFloat( lengthUnits ) && lengthUnits > 0.0f );
 	b3_lengthUnitsPerMeter = lengthUnits;
+	b3UpdateScaledTolerances();
 }
 
 float b3GetLengthUnitsPerMeter( void )
 {
 	return b3_lengthUnitsPerMeter;
 }
-
-static float b3_linearSlop = 0.005f;
-static float b3_speculativeDistance = 0.02f;
-static float b3_meshRestOffset = 0.005f;
 
 void b3SetCollisionTolerances( float linearSlop, float speculativeDistance, float meshRestOffset )
 {
@@ -73,6 +83,7 @@ void b3SetCollisionTolerances( float linearSlop, float speculativeDistance, floa
 	b3_linearSlop = linearSlop;
 	b3_speculativeDistance = speculativeDistance;
 	b3_meshRestOffset = meshRestOffset;
+	b3UpdateScaledTolerances();
 }
 
 float b3GetLinearSlop( void )
@@ -88,6 +99,21 @@ float b3GetSpeculativeDistance( void )
 float b3GetMeshRestOffset( void )
 {
 	return b3_meshRestOffset;
+}
+
+float b3GetScaledLinearSlop( void )
+{
+	return b3_scaledLinearSlop;
+}
+
+float b3GetScaledSpeculativeDistance( void )
+{
+	return b3_scaledSpeculativeDistance;
+}
+
+float b3GetScaledMeshRestOffset( void )
+{
+	return b3_scaledMeshRestOffset;
 }
 
 static int b3DefaultAssertFcn( const char* condition, const char* fileName, int lineNumber )

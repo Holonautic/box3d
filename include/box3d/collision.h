@@ -404,6 +404,7 @@ B3_API b3MeshData* b3CreateMesh( const b3MeshDef* def, int* degenerateTriangleIn
 /// (0->1), (1->2), (2->0). Zeroes edgeAngles for those boundary edges, refreshes
 /// vertexFlags and vertexRings in place (replacing seam boundary cliffs with outward
 /// continuation tangents), and updates mesh->hash.
+/// Call at most once per cooked mesh immediately after creation (before adding to a shape).
 B3_API void b3Mesh_SetFlatSeamEdges( b3MeshData* data, const uint8_t* flatEdgeMask );
 
 /// Destroy a mesh.
