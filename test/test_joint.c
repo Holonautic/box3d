@@ -327,6 +327,7 @@ static int TestMotorJointResetImpulseAndRelax( void )
 	b3BodyId bodyId = b3CreateBody( worldId, &bodyDef );
 	b3BoxHull toolBox = b3MakeBoxHull( 0.1f, 0.1f, 0.1f );
 	b3ShapeDef toolShape = b3DefaultShapeDef();
+	toolShape.density = 125.0f; // 1.0 kg box
 	b3CreateHullShape( bodyId, &toolShape, &toolBox.base );
 
 	b3MotorJointDef motorDef = b3DefaultMotorJointDef();
@@ -357,10 +358,12 @@ static int TestMotorJointResetImpulseAndRelax( void )
 	b3Vec3 torqueAfterReset = b3Joint_GetConstraintTorque( jointId );
 	ENSURE( b3LengthSquared( torqueAfterReset ) == 0.0f );
 
+	b3Pos bodyPos = b3Body_GetPosition( bodyId );
+	b3Body_SetTransform( anchorId, bodyPos, b3Quat_identity );
 	b3Body_SetLinearVelocity( anchorId, (b3Vec3){ -2.0f, 0.0f, 0.0f } );
 	b3World_Step( worldId, 1.0f / 72.0f, 4 );
 	b3Vec3 pullVel = b3Body_GetLinearVelocity( bodyId );
-	ENSURE( pullVel.x < -0.5f );
+	ENSURE( pullVel.x < -1.0f );
 
 	b3DestroyWorld( worldId );
 	return 0;
