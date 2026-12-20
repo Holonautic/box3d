@@ -324,10 +324,14 @@ static void b3VoxRecomputeTightAABB( b3VoxelData* data )
 	int maxY = -1;
 	int maxZ = -1;
 
+	bool useSurface = data->surfaceBrickCount > 0;
+	const uint64_t* maskWords = useSurface ? data->surfaceBricks : data->solidBricks;
 	int bxy = data->brickCountX * data->brickCountY;
+	int strideY = data->dirStrideY;
+	int strideZ = data->dirStrideZ;
 	for ( int w = 0; w < data->maskWordCount; ++w )
 	{
-		uint64_t bits = data->solidBricks[w];
+		uint64_t bits = maskWords[w];
 		while ( bits != 0ULL )
 		{
 			int bit = (int)b3CTZ64( bits );
@@ -345,8 +349,15 @@ static void b3VoxRecomputeTightAABB( b3VoxelData* data )
 			int uy = b3MinInt( oy + 7, data->cellCountY - 1 );
 			int uz = b3MinInt( oz + 7, data->cellCountZ - 1 );
 
-			uint16_t bIdx = data->directory[b3VoxelDirIndex( data, bx, by, bz )];
-			if ( bIdx == B3_VOXEL_BRICK_FULL )
+			// Skip detailed scan if brick cannot possibly expand any face of the current AABB.
+			if ( ox >= minX && ux <= maxX && oy >= minY && uy <= maxY && oz >= minZ && uz <= maxZ )
+			{
+				continue;
+			}
+
+			int dIdx = b3VoxelDirIndex( data, bx, by, bz );
+			uint16_t bIdx = data->directory[dIdx];
+			if ( !useSurface && bIdx == B3_VOXEL_BRICK_FULL )
 			{
 				minX = b3MinInt( minX, ox );
 				minY = b3MinInt( minY, oy );
@@ -357,13 +368,16 @@ static void b3VoxRecomputeTightAABB( b3VoxelData* data )
 				continue;
 			}
 
-			// Skip detailed scan if brick cannot possibly expand any face of the current AABB.
-			if ( ox >= minX && ux <= maxX && oy >= minY && uy <= maxY && oz >= minZ && uz <= maxZ )
-			{
-				continue;
-			}
-
 			const b3VoxelBrick* b = data->bricks + bIdx;
+			const b3VoxelBrick* px = useSurface ? ( data->bricks + data->directory[dIdx + 1] ) : NULL;
+			const b3VoxelBrick* nx = useSurface ? ( data->bricks + data->directory[dIdx - 1] ) : NULL;
+			const b3VoxelBrick* py = useSurface ? ( data->bricks + data->directory[dIdx + strideY] ) : NULL;
+			const b3VoxelBrick* ny = useSurface ? ( data->bricks + data->directory[dIdx - strideY] ) : NULL;
+			const b3VoxelBrick* pz = useSurface ? ( data->bricks + data->directory[dIdx + strideZ] ) : NULL;
+			const b3VoxelBrick* nz = useSurface ? ( data->bricks + data->directory[dIdx - strideZ] ) : NULL;
+			bool fullInterior = ( ox + 8 <= data->cellCountX ) && ( oy + 8 <= data->cellCountY ) &&
+								( oz + 8 <= data->cellCountZ );
+
 			for ( int lz = 0; lz < 8; ++lz )
 			{
 				int z = oz + lz;
@@ -371,7 +385,9 @@ static void b3VoxRecomputeTightAABB( b3VoxelData* data )
 				{
 					break;
 				}
-				uint64_t slice = b->words[lz] & b3VoxelInteriorSliceMask( data, bx, by, bz, lz );
+				uint64_t im = fullInterior ? ~0ULL : b3VoxelInteriorSliceMask( data, bx, by, bz, lz );
+				uint64_t slice = useSurface ? b3VoxelSliceAnyExposed( b, px, nx, py, ny, pz, nz, lz, im )
+											: ( b->words[lz] & im );
 				if ( slice == 0ULL )
 				{
 					continue;
@@ -414,23 +430,6 @@ static void b3VoxRecomputeTightAABB( b3VoxelData* data )
 		data->origin.y + (float)( maxY + 1 ) * h,
 		data->origin.z + (float)( maxZ + 1 ) * h,
 	};
-}
-
-static inline void b3VoxExpandAABBForCell( b3VoxelData* data, int x, int y, int z )
-{
-	float h = data->cellSize;
-	b3Vec3 lo = { data->origin.x + (float)x * h, data->origin.y + (float)y * h, data->origin.z + (float)z * h };
-	b3Vec3 hi = { lo.x + h, lo.y + h, lo.z + h };
-	if ( data->solidCellCount == 1 )
-	{
-		data->tightLocalAABB.lowerBound = lo;
-		data->tightLocalAABB.upperBound = hi;
-	}
-	else
-	{
-		data->tightLocalAABB.lowerBound = b3Min( data->tightLocalAABB.lowerBound, lo );
-		data->tightLocalAABB.upperBound = b3Max( data->tightLocalAABB.upperBound, hi );
-	}
 }
 
 void b3RetainVoxelData( b3VoxelData* data, bool asShape )
@@ -672,12 +671,6 @@ void b3VoxelData_SetCells( b3VoxelData* data, const b3VoxelEdit* edits, int coun
 		heapDirty = true;
 	}
 
-	bool aabbNeedRecompute = false;
-	float h = data->cellSize;
-	float eps = 0.1f * h;
-	bool hadCells = data->solidCellCount > 0;
-	b3AABB oldAABB = data->tightLocalAABB;
-
 	for ( int i = 0; i < count; ++i )
 	{
 		int x = (int)edits[i].x;
@@ -768,42 +761,7 @@ void b3VoxelData_SetCells( b3VoxelData* data, const b3VoxelEdit* edits, int coun
 
 		if ( interior )
 		{
-			if ( solid )
-			{
-				data->solidCellCount += 1;
-				if ( !aabbNeedRecompute )
-				{
-					b3VoxExpandAABBForCell( data, x, y, z );
-					if ( !hadCells )
-					{
-						hadCells = true;
-						oldAABB = data->tightLocalAABB;
-					}
-				}
-			}
-			else
-			{
-				data->solidCellCount -= 1;
-				if ( data->solidCellCount == 0 )
-				{
-					data->tightLocalAABB.lowerBound = data->origin;
-					data->tightLocalAABB.upperBound = data->origin;
-					aabbNeedRecompute = false;
-					hadCells = false;
-				}
-				else if ( !aabbNeedRecompute && hadCells )
-				{
-					float cx0 = data->origin.x + (float)x * h;
-					float cy0 = data->origin.y + (float)y * h;
-					float cz0 = data->origin.z + (float)z * h;
-					if ( cx0 <= oldAABB.lowerBound.x + eps || cx0 + h >= oldAABB.upperBound.x - eps ||
-						 cy0 <= oldAABB.lowerBound.y + eps || cy0 + h >= oldAABB.upperBound.y - eps ||
-						 cz0 <= oldAABB.lowerBound.z + eps || cz0 + h >= oldAABB.upperBound.z - eps )
-					{
-						aabbNeedRecompute = true;
-					}
-				}
-			}
+			data->solidCellCount += solid ? 1 : -1;
 		}
 
 		// Mark interior brick and its 6 neighbors for surface refresh.
@@ -859,8 +817,9 @@ void b3VoxelData_SetCells( b3VoxelData* data, const b3VoxelEdit* edits, int coun
 		b3Free( dirtyList, (size_t)dirtyCap * sizeof( int ) );
 	}
 
-	if ( aabbNeedRecompute )
+	if ( dirtyCount > 0 )
 	{
+		// Halo edits can cover or expose interior cells, so always refresh exposed-surface bounds.
 		b3VoxRecomputeTightAABB( data );
 	}
 }
@@ -891,14 +850,9 @@ void b3VoxelData_FillBox( b3VoxelData* data, int x0, int y0, int z0, int x1, int
 	int by1 = b3VoxelFloorDiv8( y1 - 1 );
 	int bz1 = b3VoxelFloorDiv8( z1 - 1 );
 
-	bool touchedInterior = false;
-	bool anyAdded = false;
-	bool anyCleared = false;
 	bool anyChanged = false;
 	int changedBx0 = data->brickCountX, changedBy0 = data->brickCountY, changedBz0 = data->brickCountZ;
 	int changedBx1 = -1, changedBy1 = -1, changedBz1 = -1;
-	int intMinX = data->cellCountX, intMinY = data->cellCountY, intMinZ = data->cellCountZ;
-	int intMaxX = -1, intMaxY = -1, intMaxZ = -1;
 
 	for ( int bz = bz0; bz <= bz1; ++bz )
 	{
@@ -955,9 +909,6 @@ void b3VoxelData_FillBox( b3VoxelData* data, int x0, int y0, int z0, int x1, int
 					changedBz1 = b3MaxInt( changedBz1, bz + 1 );
 					if ( isInteriorBrick )
 					{
-						touchedInterior = true;
-						if ( solid ) anyAdded = true;
-						else anyCleared = true;
 						if ( fullBrickInterior )
 						{
 							int oldCount = 0;
@@ -973,9 +924,6 @@ void b3VoxelData_FillBox( b3VoxelData* data, int x0, int y0, int z0, int x1, int
 								}
 							}
 							data->solidCellCount += ( solid ? 512 : 0 ) - oldCount;
-							intMinX = b3MinInt( intMinX, ox ); intMaxX = b3MaxInt( intMaxX, ox + 7 );
-							intMinY = b3MinInt( intMinY, oy ); intMaxY = b3MaxInt( intMaxY, oy + 7 );
-							intMinZ = b3MinInt( intMinZ, oz ); intMaxZ = b3MaxInt( intMaxZ, oz + 7 );
 						}
 						else
 						{
@@ -988,9 +936,6 @@ void b3VoxelData_FillBox( b3VoxelData* data, int x0, int y0, int z0, int x1, int
 								newCount += solid ? b3PopCount64( im ) : 0;
 							}
 							data->solidCellCount += newCount - oldCount;
-							intMinX = b3MinInt( intMinX, ox ); intMaxX = b3MaxInt( intMaxX, b3MinInt( ox + 7, data->cellCountX - 1 ) );
-							intMinY = b3MinInt( intMinY, oy ); intMaxY = b3MaxInt( intMaxY, b3MinInt( oy + 7, data->cellCountY - 1 ) );
-							intMinZ = b3MinInt( intMinZ, oz ); intMaxZ = b3MaxInt( intMaxZ, b3MinInt( oz + 7, data->cellCountZ - 1 ) );
 						}
 					}
 					if ( bIdx >= 2u )
@@ -1068,21 +1013,6 @@ void b3VoxelData_FillBox( b3VoxelData* data, int x0, int y0, int z0, int x1, int
 				if ( isInteriorBrick && delta != 0 )
 				{
 					data->solidCellCount += delta;
-					touchedInterior = true;
-					if ( solid )
-					{
-						anyAdded = true;
-						intMinX = b3MinInt( intMinX, b3MaxInt( 0, ox + lx0 ) );
-						intMinY = b3MinInt( intMinY, b3MaxInt( 0, oy + ly0 ) );
-						intMinZ = b3MinInt( intMinZ, b3MaxInt( 0, oz + lz0 ) );
-						intMaxX = b3MaxInt( intMaxX, b3MinInt( data->cellCountX - 1, ox + lx1 - 1 ) );
-						intMaxY = b3MaxInt( intMaxY, b3MinInt( data->cellCountY - 1, oy + ly1 - 1 ) );
-						intMaxZ = b3MaxInt( intMaxZ, b3MinInt( data->cellCountZ - 1, oz + lz1 - 1 ) );
-					}
-					else
-					{
-						anyCleared = true;
-					}
 				}
 
 				bool allEmpty = isInteriorBrick ? b3VoxIsBrickEmpty( b ) : b3VoxHaloMatches( data, bx, by, bz, b, false );
@@ -1123,37 +1053,7 @@ void b3VoxelData_FillBox( b3VoxelData* data, int x0, int y0, int z0, int x1, int
 				}
 			}
 		}
-	}
-
-	if ( touchedInterior )
-	{
-		if ( data->solidCellCount == 0 )
-		{
-			data->tightLocalAABB.lowerBound = data->origin;
-			data->tightLocalAABB.upperBound = data->origin;
-		}
-		else if ( anyCleared )
-		{
-			b3VoxRecomputeTightAABB( data );
-		}
-		else if ( anyAdded && intMaxX >= intMinX )
-		{
-			float h = data->cellSize;
-			b3Vec3 lo = { data->origin.x + (float)intMinX * h, data->origin.y + (float)intMinY * h,
-						  data->origin.z + (float)intMinZ * h };
-			b3Vec3 hi = { data->origin.x + (float)( intMaxX + 1 ) * h, data->origin.y + (float)( intMaxY + 1 ) * h,
-						  data->origin.z + (float)( intMaxZ + 1 ) * h };
-			if ( data->tightLocalAABB.upperBound.x <= data->tightLocalAABB.lowerBound.x )
-			{
-				data->tightLocalAABB.lowerBound = lo;
-				data->tightLocalAABB.upperBound = hi;
-			}
-			else
-			{
-				data->tightLocalAABB.lowerBound = b3Min( data->tightLocalAABB.lowerBound, lo );
-				data->tightLocalAABB.upperBound = b3Max( data->tightLocalAABB.upperBound, hi );
-			}
-		}
+		b3VoxRecomputeTightAABB( data );
 	}
 }
 

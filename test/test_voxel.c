@@ -1857,6 +1857,235 @@ static int TestM4AuditFixes( void )
 	return 0;
 }
 
+static int TestSurfaceTightAabbAndCrossSlabSeam( void )
+{
+	// 1. Verify 32x16x32 slab metadata (maskWordCount == 1, 288-byte halo directory)
+	//    and in-place tightLocalAABB shrinking to exposed surfaceBricks only.
+	{
+		b3VoxelDef def = b3DefaultVoxelDef();
+		def.cellSize = 0.1f;
+		def.cellCountX = 32;
+		def.cellCountY = 16;
+		def.cellCountZ = 32;
+		b3VoxelData* v = b3CreateVoxelData( &def );
+		ENSURE( v != NULL );
+		ENSURE( v->brickCountX == 4 && v->brickCountY == 2 && v->brickCountZ == 4 );
+		ENSURE( v->maskWordCount == 1 );
+		int dirCount = v->dirStrideZ * ( v->brickCountZ + 2 );
+		ENSURE( dirCount == 144 );
+		ENSURE( (size_t)dirCount * sizeof( uint16_t ) == 288u );
+
+		// Fully buried slab with solid 1-cell halos on all 6 faces -> surfaceBrickCount == 0,
+		// tightLocalAABB falls back to solidBricks [0..3.2, 0..1.6, 0..3.2].
+		b3VoxelData_FillBox( v, -1, -1, -1, 33, 17, 33, true );
+		ENSURE( v->solidCellCount == 32 * 16 * 32 );
+		ENSURE( v->surfaceBrickCount == 0 );
+		ENSURE( v->tightLocalAABB.lowerBound.y < 1.0e-5f );
+		ENSURE( fabsf( v->tightLocalAABB.upperBound.y - 1.6f ) < 1.0e-5f );
+
+		// Expose only the top plane y=15 by clearing halo y=16 -> tightLocalAABB shrinks to 0.10m thick.
+		b3VoxelData_FillBox( v, 0, 16, 0, 32, 17, 32, false );
+		ENSURE( v->surfaceBrickCount == 16 );
+		ENSURE( fabsf( v->tightLocalAABB.lowerBound.x - 0.0f ) < 1.0e-5f );
+		ENSURE( fabsf( v->tightLocalAABB.upperBound.x - 3.2f ) < 1.0e-5f );
+		ENSURE( fabsf( v->tightLocalAABB.lowerBound.y - 1.5f ) < 1.0e-5f );
+		ENSURE( fabsf( v->tightLocalAABB.upperBound.y - 1.6f ) < 1.0e-5f );
+		ENSURE( fabsf( v->tightLocalAABB.lowerBound.z - 0.0f ) < 1.0e-5f );
+		ENSURE( fabsf( v->tightLocalAABB.upperBound.z - 3.2f ) < 1.0e-5f );
+
+		// Re-covering the halo via SetCells shrinks surfaceBrickCount back to 0 and falls back to solidBricks.
+		b3VoxelData_FillBox( v, 0, 16, 0, 32, 17, 32, true );
+		ENSURE( v->surfaceBrickCount == 0 );
+		ENSURE( v->tightLocalAABB.lowerBound.y < 1.0e-5f );
+
+		// Carve one interior cell (16, 15, 16) via SetCells -> exposes only its 5 interior neighbors.
+		// (16, 15, 16) is adjacent to (15,15,16), (17,15,16), (16,14,16), (16,15,15), (16,15,17).
+		b3VoxelEdit carve = { 16, 15, 16, 0, 0 };
+		b3VoxelData_SetCells( v, &carve, 1 );
+		ENSURE( v->surfaceBrickCount > 0 );
+		ENSURE( fabsf( v->tightLocalAABB.lowerBound.x - 1.5f ) < 1.0e-4f );
+		ENSURE( fabsf( v->tightLocalAABB.upperBound.x - 1.8f ) < 1.0e-4f );
+		ENSURE( fabsf( v->tightLocalAABB.lowerBound.y - 1.4f ) < 1.0e-4f );
+		ENSURE( fabsf( v->tightLocalAABB.upperBound.y - 1.6f ) < 1.0e-4f );
+		ENSURE( fabsf( v->tightLocalAABB.lowerBound.z - 1.5f ) < 1.0e-4f );
+		ENSURE( fabsf( v->tightLocalAABB.upperBound.z - 1.8f ) < 1.0e-4f );
+
+		// Clear halo y=16 via single-cell SetCells on (16, 16, 16) -> exposes (16, 15, 16) if filled,
+		// so test SetCells filling (16, 15, 16) back -> surfaceBrickCount returns to 0.
+		b3VoxelEdit refill = { 16, 15, 16, 1, 0 };
+		b3VoxelData_SetCells( v, &refill, 1 );
+		ENSURE( v->surfaceBrickCount == 0 );
+
+		// Clearing all interior cells collapses tightLocalAABB to origin..origin.
+		b3VoxelData_FillBox( v, 0, 0, 0, 32, 16, 32, false );
+		ENSURE( v->solidCellCount == 0 );
+		ENSURE( v->surfaceBrickCount == 0 );
+		ENSURE( v->tightLocalAABB.lowerBound.x == v->origin.x &&
+				v->tightLocalAABB.upperBound.x == v->origin.x );
+		b3DestroyVoxelData( v );
+	}
+
+	// 2. Single-voxel crater carving inside a solid surface slab updates broadphase proxy cleanly
+	//    and keeps cross-slab seams (X=3.2, Y=1.6, Z=3.2) completely smooth.
+	{
+		b3WorldDef wdef = b3DefaultWorldDef();
+		wdef.gravity = (b3Vec3){ 0.0f, -9.81f, 0.0f };
+		b3WorldId worldId = b3CreateWorld( &wdef );
+		b3BodyDef sbd = b3DefaultBodyDef();
+		b3BodyId ground = b3CreateBody( worldId, &sbd );
+		b3ShapeDef sd = b3DefaultShapeDef();
+		sd.baseMaterial.friction = 0.0f;
+		sd.baseMaterial.restitution = 0.0f;
+
+		// Build 2x2 horizontal slabs at sy=0 (y=0..1.6, top plane y=1.6) with full halos across seams.
+		for ( int sz = 0; sz < 2; ++sz )
+		{
+			for ( int sx = 0; sx < 2; ++sx )
+			{
+				b3VoxelDef def = b3DefaultVoxelDef();
+				def.cellSize = 0.1f;
+				def.origin = (b3Vec3){ (float)sx * 3.2f, 0.0f, (float)sz * 3.2f };
+				def.cellCountX = 32;
+				def.cellCountY = 16;
+				def.cellCountZ = 32;
+				b3VoxelData* slab = b3CreateVoxelData( &def );
+				b3VoxelData_FillBox( slab, 0, 0, 0, 32, 16, 32, true );
+				// Populate internal XZ neighbor halos across X=32 and Z=32 seams.
+				if ( sx == 0 ) b3VoxelData_FillBox( slab, 32, 0, 0, 33, 16, 32, true );
+				if ( sx == 1 ) b3VoxelData_FillBox( slab, -1, 0, 0, 0, 16, 32, true );
+				if ( sz == 0 ) b3VoxelData_FillBox( slab, 0, 0, 32, 32, 16, 33, true );
+				if ( sz == 1 ) b3VoxelData_FillBox( slab, 0, 0, -1, 32, 16, 0, true );
+				// Cover outer slab sides and bottom so only top y=15 plane is exposed (0.10m AABB height!).
+				if ( sx == 0 ) b3VoxelData_FillBox( slab, -1, 0, -1, 0, 16, 33, true );
+				if ( sx == 1 ) b3VoxelData_FillBox( slab, 32, 0, -1, 33, 16, 33, true );
+				if ( sz == 0 ) b3VoxelData_FillBox( slab, -1, 0, -1, 33, 16, 0, true );
+				if ( sz == 1 ) b3VoxelData_FillBox( slab, -1, 0, 32, 33, 16, 33, true );
+				b3VoxelData_FillBox( slab, -1, -1, -1, 33, 0, 33, true );
+				ENSURE( fabsf( slab->tightLocalAABB.lowerBound.y - 1.5f ) < 1.0e-5f );
+				ENSURE( fabsf( slab->tightLocalAABB.upperBound.y - 1.6f ) < 1.0e-5f );
+				b3CreateVoxelShape( ground, &sd, slab );
+				b3DestroyVoxelData( slab );
+			}
+		}
+
+		// Slide box, sphere, and capsule diagonally across the (3.2, 3.2) 4-slab corner at 2, 8, 20 m/s.
+		const float speeds[3] = { 2.0f, 8.0f, 20.0f };
+		for ( int sk = 0; sk < 3; ++sk )
+		{
+			for ( int si = 0; si < 3; ++si )
+			{
+				b3BodyDef dbd = b3DefaultBodyDef();
+				dbd.type = b3_dynamicBody;
+				dbd.fixedRotation = true;
+				dbd.position = (b3Pos){ 1.2, 1.85, 1.2 };
+				b3BodyId b = b3CreateBody( worldId, &dbd );
+				if ( sk == 0 )
+				{
+					b3BoxHull bx = b3MakeBoxHull( 0.25f, 0.25f, 0.25f );
+					b3CreateHullShape( b, &sd, &bx.base );
+				}
+				else if ( sk == 1 )
+				{
+					b3Sphere sp = { b3Vec3_zero, 0.25f };
+					b3CreateSphereShape( b, &sd, &sp );
+				}
+				else
+				{
+					b3Capsule cp = { { -0.2f, 0.0f, 0.0f }, { 0.2f, 0.0f, 0.0f }, 0.25f };
+					b3CreateCapsuleShape( b, &sd, &cp );
+				}
+				for ( int i = 0; i < 10; ++i )
+				{
+					b3World_Step( worldId, 1.0f / 60.0f, 4 );
+				}
+				float d = speeds[si] * 0.70710678f;
+				b3Body_SetLinearVelocity( b, (b3Vec3){ d, 0.0f, d } );
+				float maxVy = 0.0f;
+				for ( int i = 0; i < 120; ++i )
+				{
+					b3World_Step( worldId, 1.0f / 60.0f, 4 );
+					float vy = fabsf( b3Body_GetLinearVelocity( b ).y );
+					if ( vy > maxVy ) maxVy = vy;
+					b3Pos p = b3Body_GetPosition( b );
+					if ( p.x > 5.0 || p.z > 5.0 ) break;
+				}
+				ENSURE( maxVy < 1.0e-4f );
+				b3DestroyBody( b );
+			}
+		}
+
+		// Vertical Y=1.6 seam across two stacked 32x16x32 slabs on the same static body.
+		b3World_SetGravity( worldId, (b3Vec3){ -9.81f, 0.0f, 0.0f } );
+		b3BodyId wall = b3CreateBody( worldId, &sbd );
+		for ( int sy = 0; sy < 2; ++sy )
+		{
+			b3VoxelDef def = b3DefaultVoxelDef();
+			def.cellSize = 0.1f;
+			def.origin = (b3Vec3){ 20.0f, (float)sy * 1.6f, 0.0f };
+			def.cellCountX = 32;
+			def.cellCountY = 16;
+			def.cellCountZ = 32;
+			b3VoxelData* slab = b3CreateVoxelData( &def );
+			b3VoxelData_FillBox( slab, 0, 0, 0, 8, 16, 32, true );
+			if ( sy == 0 ) b3VoxelData_FillBox( slab, 0, 16, 0, 8, 17, 32, true );
+			if ( sy == 1 ) b3VoxelData_FillBox( slab, 0, -1, 0, 8, 0, 32, true );
+			b3CreateVoxelShape( wall, &sd, slab );
+			b3DestroyVoxelData( slab );
+		}
+		b3BodyDef wdbd = b3DefaultBodyDef();
+		wdbd.type = b3_dynamicBody;
+		wdbd.fixedRotation = true;
+		wdbd.position = (b3Pos){ 21.05, 0.8, 1.6 };
+		b3BodyId slider = b3CreateBody( worldId, &wdbd );
+		b3BoxHull bx = b3MakeBoxHull( 0.25f, 0.25f, 0.25f );
+		b3CreateHullShape( slider, &sd, &bx.base );
+		for ( int i = 0; i < 10; ++i ) b3World_Step( worldId, 1.0f / 60.0f, 4 );
+		b3Body_SetLinearVelocity( slider, (b3Vec3){ 0.0f, 8.0f, 0.0f } );
+		float maxVx = 0.0f;
+		for ( int i = 0; i < 40; ++i )
+		{
+			b3World_Step( worldId, 1.0f / 60.0f, 4 );
+			float vx = fabsf( b3Body_GetLinearVelocity( slider ).x );
+			if ( vx > maxVx ) maxVx = vx;
+			if ( b3Body_GetPosition( slider ).y > 2.7 ) break;
+		}
+		ENSURE( maxVx < 1.0e-4f );
+		b3DestroyWorld( worldId );
+	}
+
+	// 3. Embedded convex shape inside a solid L-corner overlapping tightLocalAABB still escapes.
+	{
+		b3WorldDef wdef = b3DefaultWorldDef();
+		wdef.gravity = b3Vec3_zero;
+		b3WorldId worldId = b3CreateWorld( &wdef );
+		b3BodyDef sbd = b3DefaultBodyDef();
+		b3BodyId ground = b3CreateBody( worldId, &sbd );
+		b3VoxelDef def = b3DefaultVoxelDef();
+		def.cellSize = 0.1f;
+		def.cellCountX = 32;
+		def.cellCountY = 16;
+		def.cellCountZ = 32;
+		b3VoxelData* slab = b3CreateVoxelData( &def );
+		b3VoxelData_FillBox( slab, 0, 0, 0, 32, 16, 32, true );
+		b3ShapeDef sd = b3DefaultShapeDef();
+		b3CreateVoxelShape( ground, &sd, slab );
+		b3DestroyVoxelData( slab );
+
+		b3BodyDef dbd = b3DefaultBodyDef();
+		dbd.type = b3_dynamicBody;
+		dbd.position = (b3Pos){ 1.6, 0.8, 1.6 };
+		b3BodyId emb = b3CreateBody( worldId, &dbd );
+		b3Sphere sp = { b3Vec3_zero, 0.08f };
+		b3CreateSphereShape( emb, &sd, &sp );
+		b3World_Step( worldId, 1.0f / 60.0f, 4 );
+		b3ContactData cd[4];
+		ENSURE( b3Body_GetContactData( emb, cd, 4 ) > 0 );
+		b3DestroyWorld( worldId );
+	}
+
+	return 0;
+}
+
 int VoxelTest( void )
 {
 	RUN_SUBTEST( TestBrickPoolAndHalo );
@@ -1869,5 +2098,6 @@ int VoxelTest( void )
 	RUN_SUBTEST( TestAuditRegressions );
 	RUN_SUBTEST( TestM4Regressions );
 	RUN_SUBTEST( TestM4AuditFixes );
+	RUN_SUBTEST( TestSurfaceTightAabbAndCrossSlabSeam );
 	return 0;
 }

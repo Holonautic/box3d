@@ -719,20 +719,34 @@ static void b3CollideTask( int startIndex, int endIndex, int workerIndex, void* 
 
 #if !defined( BOX3D_DOUBLE_PRECISION )
 		// Pre-recycle empty-air bailout for axis-aligned static voxel grids:
-		// reads live solidBricks directly (~1 cache line), works even when isFast or moving > recycleDistanceNonTouching.
+		// reads live surfaceBricks directly (~1 cache line), falling back to the center cell
+		// so embedded shapes can still invoke b3VoxelFindEscape.
 		if ( !wasTouching && shapeA->type == b3_voxelShape && b3IsStaticSimIndex( encodedA ) &&
 			 transformA.q.v.x == 0.0f && transformA.q.v.y == 0.0f && transformA.q.v.z == 0.0f )
 		{
+			const b3VoxelData* va = shapeA->voxel;
 			float pad = speculativeDistance + 1.0e-4f;
 			b3AABB qBox = {
 				b3Sub( shapeB->aabb.lowerBound, transformA.p ),
 				b3Sub( shapeB->aabb.upperBound, transformA.p ),
 			};
 			qBox = b3AABB_Inflate( qBox, pad );
-			if ( !b3VoxelHasSolidInBox( shapeA->voxel, qBox ) )
+			if ( !b3VoxelHasSurfaceInBox( va, qBox ) )
 			{
-				contact->flags &= ~( b3_relativeTransformValid | b3_simRecycled | b3_simRecycleHint );
-				continue;
+				bool centerSolid = false;
+				if ( va != NULL && va->solidCellCount > 0 )
+				{
+					b3Vec3 c = b3AABB_Center( qBox );
+					int ccx = (int)floorf( ( c.x - va->origin.x ) * va->invCellSize );
+					int ccy = (int)floorf( ( c.y - va->origin.y ) * va->invCellSize );
+					int ccz = (int)floorf( ( c.z - va->origin.z ) * va->invCellSize );
+					centerSolid = b3VoxelGetCellHalo( va, ccx, ccy, ccz );
+				}
+				if ( !centerSolid )
+				{
+					contact->flags &= ~( b3_relativeTransformValid | b3_simRecycled | b3_simRecycleHint );
+					continue;
+				}
 			}
 		}
 #endif

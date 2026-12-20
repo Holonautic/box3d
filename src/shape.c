@@ -1819,8 +1819,10 @@ bool b3VoxelShape_SetCells( b3ShapeId shapeId, const b3VoxelEdit* edits, int cou
 	}
 
 	bool wasEmpty = data->solidCellCount == 0;
+	bool wasSurfaceEmpty = data->surfaceBrickCount == 0;
 	b3VoxelData_SetCells( data, edits, count );
 	bool isEmpty = data->solidCellCount == 0;
+	bool isSurfaceEmpty = data->surfaceBrickCount == 0;
 
 	shape->localCentroid = b3GetShapeCentroid( shape );
 	shape->aabbMargin = b3ComputeShapeMargin( shape );
@@ -1833,7 +1835,7 @@ bool b3VoxelShape_SetCells( b3ShapeId shapeId, const b3VoxelEdit* edits, int cou
 	if ( shape->proxyKey != B3_NULL_INDEX )
 	{
 		b3AABB* fatAABB = world->fatAABBs.data + shape->id;
-		if ( !b3AABB_Contains( *fatAABB, newAABB ) || ( wasEmpty != isEmpty ) )
+		if ( !b3AABB_Contains( *fatAABB, newAABB ) || ( wasEmpty != isEmpty ) || ( wasSurfaceEmpty != isSurfaceEmpty ) )
 		{
 			b3BodyType proxyType = B3_PROXY_TYPE( shape->proxyKey );
 			b3UpdateShapeAABBs( shape, fatAABB, bodyTransform, proxyType );

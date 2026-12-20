@@ -1140,6 +1140,130 @@ static void Bench10_Determinism( void )
 			( h1 == h4 && h1 == h8 ) ? "MATCH" : "MISMATCH" );
 }
 
+static void Bench11_WoodlandAwakeRagdoll( void )
+{
+	// 4 adjacent 64^3 woodland chunks (floor at y=0..6 + 0.6m trunks up to y=6.4m)
+	// plus 24 awake dynamic limb hulls moving at y = 1.0..2.0m.
+	// Compares single 64^3 chunks vs 32x16x32 surface-bounded horizontal slabs.
+	DenseChunk* chunks = (DenseChunk*)malloc( 4 * sizeof( DenseChunk ) );
+	for ( int ci = 0; ci < 4; ++ci )
+	{
+		DenseChunk* c = chunks + ci;
+		memset( c, 0, sizeof( *c ) );
+		for ( int z = 0; z < 64; ++z )
+		{
+			for ( int y = 0; y < 6; ++y )
+			{
+				for ( int x = 0; x < 64; ++x )
+				{
+					DcSet( c, x, y, z, 1u );
+				}
+			}
+		}
+		// One 6x6 cell (0.6m) tree trunk in the slab away from the open clearing.
+		for ( int y = 6; y < 64; ++y )
+		{
+			for ( int z = 10; z < 16; ++z )
+			{
+				for ( int x = 10; x < 16; ++x )
+				{
+					DcSet( c, x, y, z, 1u );
+				}
+			}
+		}
+	}
+
+	double stepMs[2] = { 0 };
+	int64_t pairSum[2] = { 0 };
+	for ( int mode = 0; mode < 2; ++mode )
+	{
+		b3WorldDef wd = b3DefaultWorldDef();
+		wd.gravity = b3Vec3_zero;
+		b3WorldId w = b3CreateWorld( &wd );
+		b3ShapeDef sd = b3DefaultShapeDef();
+		for ( int ci = 0; ci < 4; ++ci )
+		{
+			int cx = ci & 1;
+			int cz = ( ci >> 1 ) & 1;
+			b3BodyDef sb = b3DefaultBodyDef();
+			sb.position = (b3Pos){ (double)cx * 6.4, 0.0, (double)cz * 6.4 };
+			b3BodyId g = b3CreateBody( w, &sb );
+			if ( mode == 0 )
+			{
+				b3VoxelData* v = BuildVoxelFromDense( chunks + ci );
+				b3CreateVoxelShape( g, &sd, v );
+				b3DestroyVoxelData( v );
+			}
+			else
+			{
+				for ( int sy = 0; sy < 4; ++sy )
+				{
+					for ( int sz = 0; sz < 2; ++sz )
+					{
+						for ( int sx = 0; sx < 2; ++sx )
+						{
+							int ox = sx * 32, oy = sy * 16, oz = sz * 32;
+							b3VoxelDef def = b3DefaultVoxelDef();
+							def.cellSize = VOX_CELL;
+							def.origin = (b3Vec3){ (float)ox * VOX_CELL, (float)oy * VOX_CELL, (float)oz * VOX_CELL };
+							def.cellCountX = 32;
+							def.cellCountY = 16;
+							def.cellCountZ = 32;
+							b3VoxelData* sv = b3CreateVoxelData( &def );
+							bool any = false;
+							for ( int lz = -1; lz <= 32; ++lz )
+								for ( int ly = -1; ly <= 16; ++ly )
+									for ( int lx = -1; lx <= 32; ++lx )
+										if ( DcGet( chunks + ci, ox + lx, oy + ly, oz + lz ) )
+										{
+											b3VoxelEdit e = { (int16_t)lx, (int16_t)ly, (int16_t)lz, 1, 0 };
+											b3VoxelData_SetCells( sv, &e, 1 );
+											if ( lx >= 0 && lx < 32 && ly >= 0 && ly < 16 && lz >= 0 && lz < 32 )
+												any = true;
+										}
+							if ( any && sv->surfaceBrickCount > 0 )
+							{
+								b3CreateVoxelShape( g, &sd, sv );
+							}
+							b3DestroyVoxelData( sv );
+						}
+					}
+				}
+			}
+		}
+
+		b3BoxHull limb = b3MakeBoxHull( 0.12f, 0.18f, 0.12f );
+		b3ShapeDef bsd = b3DefaultShapeDef();
+		bsd.density = 1.0f;
+		uint32_t rng = 0x778899AAu;
+		b3BodyId limbs[24];
+		for ( int i = 0; i < 24; ++i )
+		{
+			b3BodyDef db = b3DefaultBodyDef();
+			db.type = b3_dynamicBody;
+			db.position = (b3Pos){ 4.5 + ( i % 6 ) * 0.65, 1.2 + ( i / 12 ) * 0.5, 4.5 + ( ( i / 6 ) % 2 ) * 3.8 };
+			db.linearVelocity = (b3Vec3){ BenchRandF( &rng, -0.4f, 0.4f ), 0.0f, BenchRandF( &rng, -0.4f, 0.4f ) };
+			limbs[i] = b3CreateBody( w, &db );
+			b3CreateHullShape( limbs[i], &bsd, &limb.base );
+		}
+
+		uint64_t t0 = b3GetTicks();
+		for ( int step = 0; step < 300; ++step )
+		{
+			b3World_Step( w, 1.0f / 60.0f, 4 );
+			b3Counters cnt = b3World_GetCounters( w );
+			pairSum[mode] += cnt.contactCount;
+		}
+		stepMs[mode] = (double)b3GetMilliseconds( t0 );
+		b3DestroyWorld( w );
+	}
+	free( chunks );
+	printf( "| 11. Woodland awake ragdoll (64^3 vs 32x16x32 slabs) | %.2f ms (pairs=%lld) | %.2f ms (pairs=%lld) | %.2fx step, %.2fx pairs |\n",
+			stepMs[0], (long long)pairSum[0], stepMs[1], (long long)pairSum[1],
+			stepMs[0] / ( stepMs[1] > 1e-6 ? stepMs[1] : 1e-6 ),
+			(double)pairSum[0] / ( pairSum[1] > 0 ? (double)pairSum[1] : 1.0 ) );
+}
+
 int main( void )
 {
 	printf( "| Workload | Baseline (4x4x4 16^3 Mesh) | b3_voxelShape | Ratio | Gate |\n" );
@@ -1153,5 +1277,6 @@ int main( void )
 	Bench8_DynamicLog();
 	Bench9_ChunkInitAndRam();
 	Bench10_Determinism();
+	Bench11_WoodlandAwakeRagdoll();
 	return 0;
 }

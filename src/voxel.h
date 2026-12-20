@@ -91,8 +91,8 @@ static inline void b3VoxelBitClear( uint64_t* bits, int index )
 	bits[index >> 6] &= ~( 1ULL << ( index & 63 ) );
 }
 
-// Fast conservative solid-occupancy test over a local-space query AABB using solidBricks.
-static inline bool b3VoxelHasSolidInBox( const b3VoxelData* data, b3AABB qBox )
+// Fast conservative occupancy test over a local-space query AABB using a brick bitmask.
+static inline bool b3VoxelHasMaskInBox( const b3VoxelData* data, const uint64_t* mask, b3AABB qBox )
 {
 	if ( data == NULL || data->solidCellCount <= 0 || !b3AABB_Overlaps( qBox, data->tightLocalAABB ) )
 	{
@@ -128,7 +128,7 @@ static inline bool b3VoxelHasSolidInBox( const b3VoxelData* data, b3AABB qBox )
 		uint64_t hit = 0ULL;
 		for ( int bz = bz0; bz <= bz1; ++bz )
 		{
-			hit |= data->solidBricks[bz] & xyMask;
+			hit |= mask[bz] & xyMask;
 		}
 		return hit != 0ULL;
 	}
@@ -138,7 +138,7 @@ static inline bool b3VoxelHasSolidInBox( const b3VoxelData* data, b3AABB qBox )
 		int xSpan = bx1 - bx0 + 1;
 		uint64_t xMask = ( xSpan == 64 ) ? ~0ULL : ( ( ( 1ULL << xSpan ) - 1ULL ) << bx0 );
 		uint64_t hit = 0ULL;
-		uint64_t w = data->solidBricks[0];
+		uint64_t w = mask[0];
 		for ( int bz = bz0; bz <= bz1; ++bz )
 		{
 			int zBase = bz * data->brickCountY;
@@ -158,7 +158,7 @@ static inline bool b3VoxelHasSolidInBox( const b3VoxelData* data, b3AABB qBox )
 			int rowBase = ( bz * data->brickCountY + by ) * data->brickCountX;
 			for ( int bx = bx0; bx <= bx1; ++bx )
 			{
-				if ( b3VoxelBitTest( data->solidBricks, rowBase + bx ) )
+				if ( b3VoxelBitTest( mask, rowBase + bx ) )
 				{
 					return true;
 				}
@@ -166,6 +166,24 @@ static inline bool b3VoxelHasSolidInBox( const b3VoxelData* data, b3AABB qBox )
 		}
 	}
 	return false;
+}
+
+// Fast conservative solid-occupancy test over a local-space query AABB using solidBricks.
+static inline bool b3VoxelHasSolidInBox( const b3VoxelData* data, b3AABB qBox )
+{
+	return data != NULL && b3VoxelHasMaskInBox( data, data->solidBricks, qBox );
+}
+
+// Fast conservative surface-occupancy test over a local-space query AABB using surfaceBricks
+// (falling back to solidBricks when surfaceBrickCount == 0 so closed solid shapes remain escapable).
+static inline bool b3VoxelHasSurfaceInBox( const b3VoxelData* data, b3AABB qBox )
+{
+	if ( data == NULL )
+	{
+		return false;
+	}
+	const uint64_t* mask = data->surfaceBrickCount > 0 ? data->surfaceBricks : data->solidBricks;
+	return b3VoxelHasMaskInBox( data, mask, qBox );
 }
 
 // Read any cell in [-1..=cellCount] branchlessly through the padded directory.
