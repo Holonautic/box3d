@@ -887,6 +887,42 @@ static void b3DesShapes( b3SnapReader* r, b3World* world, b3RecReader* rdr )
 				b3SnapR_Bytes( r, v->bricks, (size_t)poolCount * sizeof( b3VoxelBrick ) );
 				if ( r->ok )
 				{
+					int interiorBricks = v->brickCountX * v->brickCountY * v->brickCountZ;
+					int surfCount = 0;
+					for ( int wi = 0; wi < v->maskWordCount; ++wi )
+					{
+						uint64_t validMask = ~0ULL;
+						if ( wi == v->maskWordCount - 1 )
+						{
+							int rem = interiorBricks & 63;
+							if ( rem != 0 )
+							{
+								validMask = ( 1ULL << rem ) - 1ULL;
+							}
+						}
+						if ( ( v->solidBricks[wi] & ~validMask ) != 0ULL ||
+							 ( v->surfaceBricks[wi] & ~validMask ) != 0ULL ||
+							 ( v->surfaceBricks[wi] & ~v->solidBricks[wi] ) != 0ULL )
+						{
+							r->ok = false;
+							break;
+						}
+						surfCount += b3PopCount64( v->surfaceBricks[wi] );
+					}
+					if ( r->ok )
+					{
+						if ( surfCount > interiorBricks )
+						{
+							r->ok = false;
+						}
+						else
+						{
+							v->surfaceBrickCount = surfCount;
+						}
+					}
+				}
+				if ( r->ok )
+				{
 					for ( int di = 0; di < dirCount; ++di )
 					{
 						if ( v->directory[di] >= (uint16_t)poolCount )

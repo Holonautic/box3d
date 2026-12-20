@@ -63,12 +63,22 @@ static float b3ComputeShapeMargin( b3Shape* shape )
 		case b3_meshShape:
 		case b3_heightShape:
 		case b3_compoundShape:
-		case b3_voxelShape:
 		{
 			// Static-only shapes: broadphase uses speculative distance for static
 			// proxies, so the per-shape margin is never consumed in practice.
 			// Return the cap so any incidental use is generous.
 			return B3_MAX_AABB_MARGIN;
+		}
+
+		case b3_voxelShape:
+		{
+			const b3VoxelData* data = shape->voxel;
+			if ( data != NULL && data->solidCellCount > 0 )
+			{
+				margin = b3Length( b3AABB_Extents( data->tightLocalAABB ) );
+				break;
+			}
+			return 0.0f;
 		}
 
 		default:

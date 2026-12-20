@@ -604,12 +604,12 @@ b3TOIOutput b3VoxelTimeOfImpact( const b3VoxelData* data, const b3Shape* shapeB,
 
 // Narrowphase entry points (voxel_contact.c).
 bool b3ComputeVoxelManifolds( b3World* world, b3Contact* contact, const b3Shape* shapeA, const b3WorldTransform* transformA,
-							  const b3Shape* shapeB, const b3WorldTransform* transformB, bool enableSpeculative, bool flip,
-							  const b3Arena* parentArena );
+							  const b3Shape* shapeB, const b3WorldTransform* transformB, b3Vec3 localCenterB,
+							  bool enableSpeculative, bool flip, const b3Arena* parentArena );
 
 bool b3ComputeVoxelPairManifolds( b3World* world, b3Contact* contact, const b3Shape* shapeA, const b3WorldTransform* transformA,
-								  const b3Shape* shapeB, const b3WorldTransform* transformB, bool enableSpeculative,
-								  const b3Arena* parentArena );
+								  const b3Shape* shapeB, const b3WorldTransform* transformB, b3Vec3 localCenterB,
+								  bool enableSpeculative, const b3Arena* parentArena );
 
 // Standalone collision helper (used by tests & benchmarks).
 int b3CollideVoxelAndShape( b3Manifold* manifolds, int capacity, const b3VoxelData* data, const b3Shape* shapeB,

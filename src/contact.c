@@ -855,20 +855,20 @@ bool b3UpdateContact( b3World* world, int workerIndex, b3Contact* contact, b3Sha
 			{
 				childShapeA.capsule = child.capsule;
 				touching = b3ComputeVoxelManifolds( world, contact, shapeB, transformB, &childShapeA, transformA,
-													enableSpeculative, true, arena );
+													localCenterB, enableSpeculative, true, arena );
 			}
 			else if ( child.type == b3_hullShape )
 			{
 				childShapeA.hull = child.hull;
 				b3WorldTransform xfChild = b3MulWorldTransforms( xfA, child.transform );
 				touching = b3ComputeVoxelManifolds( world, contact, shapeB, transformB, &childShapeA, &xfChild,
-													enableSpeculative, true, arena );
+													localCenterB, enableSpeculative, true, arena );
 			}
 			else if ( child.type == b3_sphereShape )
 			{
 				childShapeA.sphere = child.sphere;
 				touching = b3ComputeVoxelManifolds( world, contact, shapeB, transformB, &childShapeA, transformA,
-													enableSpeculative, true, arena );
+													localCenterB, enableSpeculative, true, arena );
 			}
 			else
 			{
@@ -962,12 +962,12 @@ bool b3UpdateContact( b3World* world, int workerIndex, b3Contact* contact, b3Sha
 		if ( shapeB->type == b3_voxelShape )
 		{
 			touching = b3ComputeVoxelPairManifolds( world, contact, shapeA, transformA, shapeB, transformB,
-													enableSpeculative, arena );
+													localCenterB, enableSpeculative, arena );
 		}
 		else
 		{
 			touching = b3ComputeVoxelManifolds( world, contact, shapeA, transformA, shapeB, transformB,
-												enableSpeculative, false, arena );
+												localCenterB, enableSpeculative, false, arena );
 		}
 
 		B3_ASSERT( ( touching == true && contact->manifoldCount > 0 ) || ( touching == false && contact->manifoldCount == 0 ) );

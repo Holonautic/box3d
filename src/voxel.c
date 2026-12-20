@@ -206,11 +206,17 @@ static void b3VoxUpdateBrickFlags( b3VoxelData* data, int bx, int by, int bz )
 	int bitIdx = b3VoxelBrickBitIndex( data, bx, by, bz );
 	int dIdx = b3VoxelDirIndex( data, bx, by, bz );
 	uint16_t bIdx = data->directory[dIdx];
+	bool wasSurf = b3VoxelBitTest( data->surfaceBricks, bitIdx );
+	bool isSurf = false;
 
 	if ( bIdx == B3_VOXEL_BRICK_EMPTY )
 	{
 		b3VoxelBitClear( data->solidBricks, bitIdx );
-		b3VoxelBitClear( data->surfaceBricks, bitIdx );
+		if ( wasSurf )
+		{
+			b3VoxelBitClear( data->surfaceBricks, bitIdx );
+			data->surfaceBrickCount -= 1;
+		}
 		return;
 	}
 
@@ -228,15 +234,21 @@ static void b3VoxUpdateBrickFlags( b3VoxelData* data, int bx, int by, int bz )
 	if ( bIdx == B3_VOXEL_BRICK_FULL && fullInterior )
 	{
 		b3VoxelBitSet( data->solidBricks, bitIdx );
-		if ( i_px == B3_VOXEL_BRICK_FULL && i_nx == B3_VOXEL_BRICK_FULL &&
-			 i_py == B3_VOXEL_BRICK_FULL && i_ny == B3_VOXEL_BRICK_FULL &&
-			 i_pz == B3_VOXEL_BRICK_FULL && i_nz == B3_VOXEL_BRICK_FULL )
+		isSurf = !( i_px == B3_VOXEL_BRICK_FULL && i_nx == B3_VOXEL_BRICK_FULL &&
+					i_py == B3_VOXEL_BRICK_FULL && i_ny == B3_VOXEL_BRICK_FULL &&
+					i_pz == B3_VOXEL_BRICK_FULL && i_nz == B3_VOXEL_BRICK_FULL );
+		if ( isSurf != wasSurf )
 		{
-			b3VoxelBitClear( data->surfaceBricks, bitIdx );
-		}
-		else
-		{
-			b3VoxelBitSet( data->surfaceBricks, bitIdx );
+			if ( isSurf )
+			{
+				b3VoxelBitSet( data->surfaceBricks, bitIdx );
+				data->surfaceBrickCount += 1;
+			}
+			else
+			{
+				b3VoxelBitClear( data->surfaceBricks, bitIdx );
+				data->surfaceBrickCount -= 1;
+			}
 		}
 		return;
 	}
@@ -270,13 +282,19 @@ static void b3VoxUpdateBrickFlags( b3VoxelData* data, int bx, int by, int bz )
 		b3VoxelBitClear( data->solidBricks, bitIdx );
 	}
 
-	if ( anySurf != 0ULL )
+	isSurf = ( anySurf != 0ULL );
+	if ( isSurf != wasSurf )
 	{
-		b3VoxelBitSet( data->surfaceBricks, bitIdx );
-	}
-	else
-	{
-		b3VoxelBitClear( data->surfaceBricks, bitIdx );
+		if ( isSurf )
+		{
+			b3VoxelBitSet( data->surfaceBricks, bitIdx );
+			data->surfaceBrickCount += 1;
+		}
+		else
+		{
+			b3VoxelBitClear( data->surfaceBricks, bitIdx );
+			data->surfaceBrickCount -= 1;
+		}
 	}
 }
 
@@ -515,6 +533,7 @@ b3VoxelData* b3CreateVoxelData( const b3VoxelDef* def )
 	data->dirStrideY = dirStrideY;
 	data->dirStrideZ = dirStrideZ;
 	data->solidCellCount = 0;
+	data->surfaceBrickCount = 0;
 	data->tightLocalAABB.lowerBound = def->origin;
 	data->tightLocalAABB.upperBound = def->origin;
 
@@ -657,6 +676,9 @@ void b3VoxelData_SetCells( b3VoxelData* data, const b3VoxelEdit* edits, int coun
 		int bx = b3VoxelFloorDiv8( x );
 		int by = b3VoxelFloorDiv8( y );
 		int bz = b3VoxelFloorDiv8( z );
+		bool isInteriorBrick = (unsigned)bx < (unsigned)bCountX &&
+							   (unsigned)by < (unsigned)bCountY &&
+							   (unsigned)bz < (unsigned)bCountZ;
 		int lx = x - bx * 8;
 		int ly = y - by * 8;
 		int lz = z - bz * 8;
@@ -706,7 +728,7 @@ void b3VoxelData_SetCells( b3VoxelData* data, const b3VoxelEdit* edits, int coun
 			if ( solid )
 			{
 				b->words[lz] |= bit;
-				bool allFull = interior ? b3VoxIsBrickFull( b ) : b3VoxHaloMatches( data, bx, by, bz, b, true );
+				bool allFull = isInteriorBrick ? b3VoxIsBrickFull( b ) : b3VoxHaloMatches( data, bx, by, bz, b, true );
 				if ( allFull )
 				{
 					b3VoxFreePoolBrick( data, bIdx );
@@ -716,7 +738,7 @@ void b3VoxelData_SetCells( b3VoxelData* data, const b3VoxelEdit* edits, int coun
 			else
 			{
 				b->words[lz] &= ~bit;
-				bool allEmpty = interior ? b3VoxIsBrickEmpty( b ) : b3VoxHaloMatches( data, bx, by, bz, b, false );
+				bool allEmpty = isInteriorBrick ? b3VoxIsBrickEmpty( b ) : b3VoxHaloMatches( data, bx, by, bz, b, false );
 				if ( allEmpty )
 				{
 					b3VoxFreePoolBrick( data, bIdx );

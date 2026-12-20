@@ -462,9 +462,9 @@ static int b3FinalizeVoxelClusters( b3Manifold* outManifolds, int maxManifolds, 
 }
 
 static bool b3CommitVoxelContact( b3World* world, b3Contact* contact, const b3Shape* shapeA, const b3WorldTransform* xfA,
-								  const b3Shape* shapeB, const b3WorldTransform* xfB, const b3Manifold* localManifolds,
-								  int manifoldCount, bool voxelIsA, bool flipOutput, const b3VoxelData* voxelData,
-								  float radiusB )
+								  const b3Shape* shapeB, const b3WorldTransform* xfB, b3Vec3 localCenterB,
+								  const b3Manifold* localManifolds, int manifoldCount, bool voxelIsA, bool flipOutput,
+								  const b3VoxelData* voxelData, float radiusB )
 {
 	if ( manifoldCount == 0 )
 	{
@@ -490,6 +490,8 @@ static bool b3CommitVoxelContact( b3World* world, b3Contact* contact, const b3Sh
 	b3WorldTransform xfOther = voxelIsA ? *xfB : *xfA;
 	b3Matrix3 rotRef = b3MakeMatrixFromQuat( xfRef.q );
 	b3Vec3 deltaRefMinusOther = b3SubPos( xfRef.p, xfOther.p );
+	b3Vec3 comOffsetB = b3RotateVector( xfB->q, localCenterB );
+	uint8_t ownerFlag = voxelIsA ? 0u : (uint8_t)b3_meshContactTriangleB;
 
 	float warmDistSq = ( 0.25f * voxelData->cellSize ) * ( 0.25f * voxelData->cellSize );
 	bool consumed[B3_MAX_MANIFOLDS] = { 0 };
@@ -553,6 +555,7 @@ static bool b3CommitVoxelContact( b3World* world, b3Contact* contact, const b3Sh
 			dp->separation = sp->separation;
 			dp->featureId = sp->featureId;
 			dp->triangleIndex = sp->triangleIndex;
+			dp->meshFlags = ownerFlag;
 		}
 
 		if ( matched != NULL )
@@ -573,6 +576,8 @@ static bool b3CommitVoxelContact( b3World* world, b3Contact* contact, const b3Sh
 				}
 			}
 			// Pass 2: anchorB proximity fallback for swapped clip edges.
+			// oldManifolds hold anchorB relative to bodyB CoM (contact.c subtracts centerB),
+			// whereas dp->anchorB is still relative to xfB->p until b3UpdateContact finishes.
 			for ( int k = 0; k < dstM->pointCount; ++k )
 			{
 				b3ManifoldPoint* dp = dstM->points + k;
@@ -580,6 +585,7 @@ static bool b3CommitVoxelContact( b3World* world, b3Contact* contact, const b3Sh
 				{
 					continue;
 				}
+				b3Vec3 dpAnchorBCom = b3Sub( dp->anchorB, comOffsetB );
 				float bestD2 = warmDistSq;
 				int bestM = B3_NULL_INDEX;
 				for ( int m = 0; m < matched->pointCount; ++m )
@@ -588,7 +594,7 @@ static bool b3CommitVoxelContact( b3World* world, b3Contact* contact, const b3Sh
 					{
 						continue;
 					}
-					float d2 = b3DistanceSquared( dp->anchorB, matched->points[m].anchorB );
+					float d2 = b3DistanceSquared( dpAnchorBCom, matched->points[m].anchorB );
 					if ( d2 < bestD2 )
 					{
 						bestD2 = d2;
@@ -781,8 +787,8 @@ static int b3CollideVoxelInternal( b3Manifold* outManifolds, int maxManifolds, c
 }
 
 bool b3ComputeVoxelManifolds( b3World* world, b3Contact* contact, const b3Shape* shapeA, const b3WorldTransform* transformA,
-							  const b3Shape* shapeB, const b3WorldTransform* transformB, bool enableSpeculative, bool flip,
-							  const b3Arena* parentArena )
+							  const b3Shape* shapeB, const b3WorldTransform* transformB, b3Vec3 localCenterB,
+							  bool enableSpeculative, bool flip, const b3Arena* parentArena )
 {
 	b3Arena arena = *parentArena;
 	b3Transform xfBtoA = b3InvMulWorldTransforms( *transformA, *transformB );
@@ -796,22 +802,22 @@ bool b3ComputeVoxelManifolds( b3World* world, b3Contact* contact, const b3Shape*
 	else if ( shapeB->type == b3_hullShape ) radiusB = shapeB->hull->innerRadius;
 
 	return b3CommitVoxelContact( world, contact, flip ? shapeB : shapeA, flip ? transformB : transformA,
-								 flip ? shapeA : shapeB, flip ? transformA : transformB, localManifolds, count,
-								 !flip, flip, shapeA->voxel, radiusB );
+								 flip ? shapeA : shapeB, flip ? transformA : transformB, localCenterB,
+								 localManifolds, count, !flip, flip, shapeA->voxel, radiusB );
 }
 
 bool b3ComputeVoxelPairManifolds( b3World* world, b3Contact* contact, const b3Shape* shapeA, const b3WorldTransform* transformA,
-								  const b3Shape* shapeB, const b3WorldTransform* transformB, bool enableSpeculative,
-								  const b3Arena* parentArena )
+								  const b3Shape* shapeB, const b3WorldTransform* transformB, b3Vec3 localCenterB,
+								  bool enableSpeculative, const b3Arena* parentArena )
 {
 	b3Arena arena = *parentArena;
 	const b3VoxelData* dataA = shapeA->voxel;
 	const b3VoxelData* dataB = shapeB->voxel;
 
 	// Orient B as the smaller shape (fewer surface bricks / cells) for asymmetric pruning.
-	int surfA = 0, surfB = 0;
-	for ( int i = 0; i < dataA->maskWordCount; ++i ) surfA += b3PopCount64( dataA->surfaceBricks[i] );
-	for ( int i = 0; i < dataB->maskWordCount; ++i ) surfB += b3PopCount64( dataB->surfaceBricks[i] );
+	int surfA = dataA->surfaceBrickCount;
+	int surfB = dataB->surfaceBrickCount;
+	B3_ASSERT( surfA >= 0 && surfB >= 0 );
 	bool swapped = ( surfB > surfA ) || ( surfB == surfA && dataB->solidCellCount > dataA->solidCellCount );
 
 	const b3Shape* refShape = swapped ? shapeB : shapeA;
@@ -859,8 +865,9 @@ bool b3ComputeVoxelPairManifolds( b3World* world, b3Contact* contact, const b3Sh
 		}
 	}
 
-	return b3CommitVoxelContact( world, contact, shapeA, transformA, shapeB, transformB, localManifolds, count,
-								 !swapped, swapped, refShape->voxel, incShape->voxel->cellSize * 0.5f );
+	return b3CommitVoxelContact( world, contact, shapeA, transformA, shapeB, transformB, localCenterB,
+								 localManifolds, count, !swapped, swapped, refShape->voxel,
+								 incShape->voxel->cellSize * 0.5f );
 }
 
 int b3CollideVoxelAndShape( b3Manifold* manifolds, int capacity, const b3VoxelData* data, const b3Shape* shapeB,
@@ -1252,7 +1259,7 @@ b3TOIOutput b3VoxelTimeOfImpact( const b3VoxelData* data, const b3Shape* shapeB,
 		.q = sweepB->q2,
 	};
 	b3Vec3 c1A = b3InvTransformPoint( xfA, b3TransformPoint( xfB1, localCentroidB ) );
-	b3Vec3 c2A = b3InvTransformPoint( xfA, b3TransformPoint( xfB2, localCentroidB ) );
+	b3Vec3 c2A = b3InvTransformPoint( xfA2, b3TransformPoint( xfB2, localCentroidB ) );
 
 	b3TOIInput input = { 0 };
 	input.sweepA = *sweepA;
@@ -1346,8 +1353,14 @@ b3TOIOutput b3VoxelTimeOfImpact( const b3VoxelData* data, const b3Shape* shapeB,
 							{
 								// Reject phantom TOI hits against flat continuation edges (chunk/tile seams)
 								// via the 1-cell halo so fast sliders never snag across adjacent chunks.
-								b3Vec3 lp = b3InvTransformPoint( xfA, out.point );
-								b3Vec3 ln = b3InvRotateVector( xfA.q, out.normal );
+								b3Quat qAt = b3NLerp( sweepA->q1, sweepA->q2, out.fraction );
+								b3Transform xfAt = {
+									.p = b3Sub( b3Lerp( sweepA->c1, sweepA->c2, out.fraction ),
+												b3RotateVector( qAt, sweepA->localCenter ) ),
+									.q = qAt,
+								};
+								b3Vec3 lp = b3InvTransformPoint( xfAt, out.point );
+								b3Vec3 ln = b3InvRotateVector( xfAt.q, out.normal );
 								int uc0 = uTile + du0;
 								int uc1 = uTile + du0 + runLen;
 								int vc0 = vTile + dv;
@@ -1414,8 +1427,14 @@ b3TOIOutput b3VoxelTimeOfImpact( const b3VoxelData* data, const b3Shape* shapeB,
 								out = b3TimeOfImpact( &input );
 								if ( 0.0f < out.fraction && out.fraction < input.maxFraction )
 								{
-									b3Vec3 lp = b3InvTransformPoint( xfA, out.point );
-									b3Vec3 ln = b3InvRotateVector( xfA.q, out.normal );
+									b3Quat qAt = b3NLerp( sweepA->q1, sweepA->q2, out.fraction );
+									b3Transform xfAt = {
+										.p = b3Sub( b3Lerp( sweepA->c1, sweepA->c2, out.fraction ),
+													b3RotateVector( qAt, sweepA->localCenter ) ),
+										.q = qAt,
+									};
+									b3Vec3 lp = b3InvTransformPoint( xfAt, out.point );
+									b3Vec3 ln = b3InvRotateVector( xfAt.q, out.normal );
 									int hitC[3];
 									hitC[wAxis] = w;
 									hitC[uAxis] = b3ClampInt( (int)floorf( ( b3VoxVecAxisQ( lp, uAxis ) - b3VoxVecAxisQ( data->origin, uAxis ) ) * invH ),

@@ -5,6 +5,8 @@
 #include "box3d/collision.h"
 #include "box3d/constants.h"
 #include "box3d/math_functions.h"
+#include "body.h"
+#include "contact.h"
 #include "physics_world.h"
 #include "recording.h"
 #include "shape.h"
@@ -1206,6 +1208,383 @@ static int TestAuditRegressions( void )
 	return 0;
 }
 
+static int CountSurfaceBricks( const b3VoxelData* v )
+{
+	int count = 0;
+	for ( int i = 0; i < v->maskWordCount; ++i )
+	{
+		count += b3PopCount64( v->surfaceBricks[i] );
+	}
+	return count;
+}
+
+static int TestM4Regressions( void )
+{
+	// 1. Pass-2 warm-start with large localCenterB offset (~3.8 m from body origin).
+	{
+		b3WorldDef wdef = b3DefaultWorldDef();
+		b3WorldId worldId = b3CreateWorld( &wdef );
+		b3World* world = b3GetUnlockedWorldFromId( worldId );
+
+		b3VoxelDef floorDef = b3DefaultVoxelDef();
+		floorDef.cellSize = 0.1f;
+		floorDef.cellCountX = 64;
+		floorDef.cellCountY = 4;
+		floorDef.cellCountZ = 64;
+		b3VoxelData* floorData = b3CreateVoxelData( &floorDef );
+		b3VoxelData_FillBox( floorData, 0, 0, 0, 64, 1, 64, true );
+		b3BodyDef fbd = b3DefaultBodyDef();
+		b3BodyId floorBody = b3CreateBody( worldId, &fbd );
+		b3ShapeDef sd = b3DefaultShapeDef();
+		b3ShapeId floorShapeId = b3CreateVoxelShape( floorBody, &sd, floorData );
+		b3DestroyVoxelData( floorData );
+
+		// Off-origin dynamic voxel log: cells occupy local x=[30..38], z=[20..24] -> CoM ~ (3.4, 0.05, 2.2).
+		b3VoxelDef logDef = b3DefaultVoxelDef();
+		logDef.cellSize = 0.1f;
+		logDef.cellCountX = 40;
+		logDef.cellCountY = 2;
+		logDef.cellCountZ = 28;
+		b3VoxelData* logData = b3CreateVoxelData( &logDef );
+		b3VoxelData_FillBox( logData, 30, 0, 20, 38, 1, 24, true );
+		b3BodyDef dbd = b3DefaultBodyDef();
+		dbd.type = b3_dynamicBody;
+		dbd.position = (b3Pos){ 0.0, 0.10, 0.0 };
+		b3BodyId logBody = b3CreateBody( worldId, &dbd );
+		b3ShapeDef dsd = b3DefaultShapeDef();
+		dsd.density = 1.0f;
+		b3ShapeId logShapeId = b3CreateVoxelShape( logBody, &dsd, logData );
+		b3DestroyVoxelData( logData );
+
+		b3World_Step( worldId, 1.0f / 60.0f, 4 );
+
+		// Find the live contact and force Pass 2 by scrambling featureId while keeping CoM-relative anchorB.
+		b3Body* rawLog = b3Array_Get( world->bodies, logBody.index1 - 1 );
+		b3Body* rawFloor = b3Array_Get( world->bodies, floorBody.index1 - 1 );
+		b3Shape* shapeFloor = b3Array_Get( world->shapes, floorShapeId.index1 - 1 );
+		b3Shape* shapeLog = b3Array_Get( world->shapes, logShapeId.index1 - 1 );
+		ENSURE( b3Length( b3GetBodySim( world, rawLog )->localCenter ) > 3.0f );
+
+		int ck = rawLog->headContactKey;
+		b3Contact* found = NULL;
+		while ( ck != B3_NULL_INDEX )
+		{
+			b3Contact* c = b3Array_Get( world->contacts, ck >> 1 );
+			if ( c->manifoldCount > 0 && c->manifolds[0].pointCount > 0 )
+			{
+				found = c;
+				break;
+			}
+			ck = c->edges[ck & 1].nextKey;
+		}
+		ENSURE( found != NULL );
+
+		b3Shape* cA = b3Array_Get( world->shapes, found->shapeIdA );
+		b3Shape* cB = b3Array_Get( world->shapes, found->shapeIdB );
+		bool floorIsA = ( cA->id == shapeFloor->id && cB->id == shapeLog->id );
+		ENSURE( floorIsA );
+
+		for ( int i = 0; i < found->manifoldCount; ++i )
+		{
+			for ( int k = 0; k < found->manifolds[i].pointCount; ++k )
+			{
+				found->manifolds[i].points[k].featureId = 0xCAFEBABEu ^ (uint32_t)( i * 16 + k );
+				found->manifolds[i].points[k].normalImpulse = 7.5f;
+				found->manifolds[i].points[k].persisted = false;
+			}
+		}
+
+		b3BodySim* simA = b3GetBodySim( world, rawFloor );
+		b3BodySim* simB = b3GetBodySim( world, rawLog );
+		b3Arena arena = b3CreateArena( 64 * 1024 );
+		bool touching = b3UpdateContact( world, 0, found, shapeFloor, simA->localCenter, &simA->transform,
+										 shapeLog, simB->localCenter, &simB->transform, false, &arena );
+		b3DestroyArena( &arena );
+		ENSURE( touching && found->manifoldCount > 0 && found->manifolds[0].pointCount > 0 );
+		int persistedCount = 0;
+		for ( int i = 0; i < found->manifoldCount; ++i )
+		{
+			for ( int k = 0; k < found->manifolds[i].pointCount; ++k )
+			{
+				if ( found->manifolds[i].points[k].persisted && found->manifolds[i].points[k].normalImpulse == 7.5f )
+				{
+					persistedCount += 1;
+				}
+			}
+		}
+		ENSURE( persistedCount == found->manifolds[0].pointCount || persistedCount > 0 );
+
+		b3DestroyWorld( worldId );
+	}
+
+	// 2. triangleIndex owner bit (b3_meshContactTriangleB) for voxel-vs-voxel (both orientations) & compound-vs-voxel.
+	{
+		b3WorldDef wdef = b3DefaultWorldDef();
+		b3WorldId worldId = b3CreateWorld( &wdef );
+		b3World* world = b3GetUnlockedWorldFromId( worldId );
+
+		// Small outcrop (1 surface brick).
+		b3VoxelDef outDef = b3DefaultVoxelDef();
+		outDef.cellSize = 0.1f;
+		outDef.cellCountX = 8;
+		outDef.cellCountY = 4;
+		outDef.cellCountZ = 8;
+		b3VoxelData* outcrop = b3CreateVoxelData( &outDef );
+		b3VoxelData_FillBox( outcrop, 0, 0, 0, 8, 2, 8, true );
+
+		// Big 28-brick dynamic tree (surfB > surfA -> swapped = true!).
+		b3VoxelDef treeDef = b3DefaultVoxelDef();
+		treeDef.cellSize = 0.1f;
+		treeDef.cellCountX = 24;
+		treeDef.cellCountY = 16;
+		treeDef.cellCountZ = 16;
+		b3VoxelData* tree = b3CreateVoxelData( &treeDef );
+		// Checker bricks so surfaceBrickCount is large (> 1).
+		for ( int bz = 0; bz < 2; ++bz )
+		{
+			for ( int by = 0; by < 2; ++by )
+			{
+				for ( int bx = 0; bx < 3; ++bx )
+				{
+					b3VoxelData_FillBox( tree, bx * 8, by * 8, bz * 8, bx * 8 + 6, by * 8 + 6, bz * 8 + 6, true );
+				}
+			}
+		}
+		ENSURE( tree->surfaceBrickCount > outcrop->surfaceBrickCount );
+		ENSURE( tree->surfaceBrickCount == CountSurfaceBricks( tree ) );
+
+		b3BodyDef sbd = b3DefaultBodyDef();
+		b3BodyId outcropBody = b3CreateBody( worldId, &sbd );
+		b3ShapeDef sd = b3DefaultShapeDef();
+		b3ShapeId outcropShapeId = b3CreateVoxelShape( outcropBody, &sd, outcrop );
+
+		b3BodyDef tbd = b3DefaultBodyDef();
+		tbd.type = b3_dynamicBody;
+		tbd.position = (b3Pos){ 0.0, 0.20, 0.0 };
+		b3BodyId treeBody = b3CreateBody( worldId, &tbd );
+		b3ShapeDef tsd = b3DefaultShapeDef();
+		tsd.density = 1.0f;
+		b3ShapeId treeShapeId = b3CreateVoxelShape( treeBody, &tsd, tree );
+
+		// Test swapped = true (outcrop is shapeA, tree is shapeB -> b3_meshContactTriangleB must be set!).
+		b3Shape* sOut = b3Array_Get( world->shapes, outcropShapeId.index1 - 1 );
+		b3Shape* sTree = b3Array_Get( world->shapes, treeShapeId.index1 - 1 );
+		b3BodySim* simOut = b3GetBodySim( world, b3Array_Get( world->bodies, outcropBody.index1 - 1 ) );
+		b3BodySim* simTree = b3GetBodySim( world, b3Array_Get( world->bodies, treeBody.index1 - 1 ) );
+		b3Contact cSwapped = { 0 };
+		b3Arena arena = b3CreateArena( 64 * 1024 );
+		bool hitSwapped = b3ComputeVoxelPairManifolds( world, &cSwapped, sOut, &simOut->transform, sTree, &simTree->transform,
+													   simTree->localCenter, true, &arena );
+		ENSURE( hitSwapped && cSwapped.manifoldCount > 0 );
+		for ( int i = 0; i < cSwapped.manifoldCount; ++i )
+		{
+			for ( int k = 0; k < cSwapped.manifolds[i].pointCount; ++k )
+			{
+				const b3ManifoldPoint* mp = &cSwapped.manifolds[i].points[k];
+				ENSURE( ( mp->meshFlags & b3_meshContactTriangleB ) != 0 );
+				int gx, gy, gz, fc;
+				ENSURE( b3UnpackVoxelHit( tree, mp->triangleIndex, &gx, &gy, &gz, &fc ) );
+			}
+		}
+		b3ResizeContactManifolds( world, &cSwapped, 0 );
+
+		// Test swapped = false (tree is shapeA, outcrop is shapeB -> b3_meshContactTriangleB must be 0!).
+		b3Contact cUnswapped = { 0 };
+		bool hitUnswapped = b3ComputeVoxelPairManifolds( world, &cUnswapped, sTree, &simTree->transform, sOut, &simOut->transform,
+														 simOut->localCenter, true, &arena );
+		ENSURE( hitUnswapped && cUnswapped.manifoldCount > 0 );
+		for ( int i = 0; i < cUnswapped.manifoldCount; ++i )
+		{
+			for ( int k = 0; k < cUnswapped.manifolds[i].pointCount; ++k )
+			{
+				const b3ManifoldPoint* mp = &cUnswapped.manifolds[i].points[k];
+				ENSURE( ( mp->meshFlags & b3_meshContactTriangleB ) == 0 );
+				int gx, gy, gz, fc;
+				ENSURE( b3UnpackVoxelHit( tree, mp->triangleIndex, &gx, &gy, &gz, &fc ) );
+			}
+		}
+		b3ResizeContactManifolds( world, &cUnswapped, 0 );
+
+		// Test compound-vs-voxel (flip = true -> shapeB is voxel -> b3_meshContactTriangleB must be set!).
+		b3BoxHull box = b3MakeBoxHull( 0.5f, 0.1f, 0.5f );
+		b3CompoundHullDef ch = {
+			.hull = &box.base,
+			.transform = { { 0.0f, 0.1f, 0.0f }, b3Quat_identity },
+			.material = b3DefaultSurfaceMaterial(),
+		};
+		b3CompoundDef compDef = { .hulls = &ch, .hullCount = 1 };
+		b3CompoundData* comp = b3CreateCompound( &compDef );
+		b3BodyDef cbd = b3DefaultBodyDef();
+		cbd.position = (b3Pos){ 10.0, 0.0, 0.0 };
+		b3BodyId compBody = b3CreateBody( worldId, &cbd );
+		b3ShapeDef csd = b3DefaultShapeDef();
+		b3ShapeId compShapeId = b3CreateBakedCompoundShape( compBody, &csd, comp );
+
+		b3WorldTransform compXf = { { 10.0, 0.0, 0.0 }, b3Quat_identity };
+		b3WorldTransform logXf = { { 9.8, 0.10, -0.2 }, b3Quat_identity };
+		b3Shape* sComp = b3Array_Get( world->shapes, compShapeId.index1 - 1 );
+		sOut = b3Array_Get( world->shapes, outcropShapeId.index1 - 1 );
+		b3Contact cComp = { 0 };
+		cComp.childIndex = 0;
+		bool hitComp = b3UpdateContact( world, 0, &cComp, sComp, b3Vec3_zero, &compXf, sOut, b3Vec3_zero, &logXf, false, &arena );
+		ENSURE( hitComp && cComp.manifoldCount > 0 );
+		for ( int i = 0; i < cComp.manifoldCount; ++i )
+		{
+			for ( int k = 0; k < cComp.manifolds[i].pointCount; ++k )
+			{
+				ENSURE( ( cComp.manifolds[i].points[k].meshFlags & b3_meshContactTriangleB ) != 0 );
+			}
+		}
+		b3ResizeContactManifolds( world, &cComp, 0 );
+
+		b3DestroyArena( &arena );
+		b3DestroyVoxelData( outcrop );
+		b3DestroyVoxelData( tree );
+		b3DestroyWorld( worldId );
+		b3DestroyCompound( comp );
+	}
+
+	// 3. Tail-brick (% 8 != 0) halo edit must not falsely collapse interior brick to EMPTY or FULL.
+	{
+		b3VoxelDef oddDef = b3DefaultVoxelDef();
+		oddDef.cellSize = 0.02f;
+		oddDef.cellCountX = 5;
+		oddDef.cellCountY = 5;
+		oddDef.cellCountZ = 5;
+		b3VoxelData* v = b3CreateVoxelData( &oddDef );
+
+		// Collapse-to-EMPTY hazard: two halo bits in tail brick (0,0,0), clear one -> other must survive.
+		b3VoxelEdit h1[2] = { { 5, 2, 2, 1, 0 }, { 2, 5, 2, 1, 0 } };
+		b3VoxelData_SetCells( v, h1, 2 );
+		ENSURE( b3VoxelData_GetCell( v, 5, 2, 2 ) == true );
+		ENSURE( b3VoxelData_GetCell( v, 2, 5, 2 ) == true );
+		b3VoxelEdit clr = { 2, 5, 2, 0, 0 };
+		b3VoxelData_SetCells( v, &clr, 1 );
+		ENSURE( b3VoxelData_GetCell( v, 5, 2, 2 ) == true );
+		ENSURE( v->directory[b3VoxelDirIndex( v, 0, 0, 0 )] != B3_VOXEL_BRICK_EMPTY );
+		ENSURE( v->solidCellCount == 0 );
+		ENSURE( v->surfaceBrickCount == 0 );
+
+		// Collapse-to-FULL hazard: interior 5x5x5 full, halo (5,2,2)=0, set halo (2,5,2)=1 -> (5,2,2) stays 0.
+		b3VoxelData_FillBox( v, 0, 0, 0, 5, 5, 5, true );
+		b3VoxelEdit hClear = { 5, 2, 2, 0, 0 };
+		b3VoxelData_SetCells( v, &hClear, 1 );
+		ENSURE( b3VoxelData_GetCell( v, 5, 2, 2 ) == false );
+		b3VoxelEdit hSet = { 2, 5, 2, 1, 0 };
+		b3VoxelData_SetCells( v, &hSet, 1 );
+		ENSURE( b3VoxelData_GetCell( v, 5, 2, 2 ) == false );
+		ENSURE( v->directory[b3VoxelDirIndex( v, 0, 0, 0 )] != B3_VOXEL_BRICK_FULL );
+		ENSURE( v->solidCellCount == 125 );
+		ENSURE( v->surfaceBrickCount == CountSurfaceBricks( v ) );
+		b3DestroyVoxelData( v );
+	}
+
+	// 4. Dynamic aabbMargin scales with tightLocalAABB extents instead of always B3_MAX_AABB_MARGIN.
+	{
+		b3WorldDef wdef = b3DefaultWorldDef();
+		b3WorldId worldId = b3CreateWorld( &wdef );
+		b3World* world = b3GetUnlockedWorldFromId( worldId );
+		b3BodyDef dbd = b3DefaultBodyDef();
+		dbd.type = b3_dynamicBody;
+		b3BodyId bodyId = b3CreateBody( worldId, &dbd );
+		b3ShapeDef sd = b3DefaultShapeDef();
+		sd.density = 1.0f;
+
+		b3VoxelDef emptyDef = b3DefaultVoxelDef();
+		emptyDef.cellSize = 0.02f; emptyDef.cellCountX = 5; emptyDef.cellCountY = 5; emptyDef.cellCountZ = 5;
+		b3VoxelData* emptyV = b3CreateVoxelData( &emptyDef );
+		b3ShapeId emptyShapeId = b3CreateVoxelShape( bodyId, &sd, emptyV );
+		b3Shape* emptyShape = b3Array_Get( world->shapes, emptyShapeId.index1 - 1 );
+		ENSURE( emptyShape->aabbMargin == 0.0f );
+
+		b3VoxelData* smallV = b3CreateVoxelData( &emptyDef );
+		b3VoxelData_FillBox( smallV, 0, 0, 0, 5, 5, 5, true );
+		b3ShapeId smallShapeId = b3CreateVoxelShape( bodyId, &sd, smallV );
+		b3Shape* smallShape = b3Array_Get( world->shapes, smallShapeId.index1 - 1 );
+		float expected = b3MinFloat( B3_MAX_AABB_MARGIN, B3_AABB_MARGIN_FRACTION * sqrtf( 3.0f * 0.05f * 0.05f ) );
+		ENSURE( smallShape->aabbMargin < 0.5f * B3_MAX_AABB_MARGIN );
+		ENSURE( fabsf( smallShape->aabbMargin - expected ) < 1.0e-5f );
+
+		b3VoxelDef bigDef = b3DefaultVoxelDef();
+		bigDef.cellSize = 0.1f; bigDef.cellCountX = 64; bigDef.cellCountY = 64; bigDef.cellCountZ = 64;
+		b3VoxelData* bigV = b3CreateVoxelData( &bigDef );
+		b3VoxelData_FillBox( bigV, 0, 0, 0, 64, 1, 64, true );
+		b3ShapeId bigShapeId = b3CreateVoxelShape( bodyId, &sd, bigV );
+		b3Shape* bigShape = b3Array_Get( world->shapes, bigShapeId.index1 - 1 );
+		ENSURE( bigShape->aabbMargin == B3_MAX_AABB_MARGIN );
+
+		b3DestroyVoxelData( emptyV );
+		b3DestroyVoxelData( smallV );
+		b3DestroyVoxelData( bigV );
+		b3DestroyWorld( worldId );
+	}
+
+	// 5. surfaceBrickCount invariant across FillBox/SetCells/Clone and snapshot validation.
+	{
+		b3VoxelDef def = b3DefaultVoxelDef();
+		def.cellSize = 0.1f; def.cellCountX = 24; def.cellCountY = 24; def.cellCountZ = 24;
+		b3VoxelData* v = b3CreateVoxelData( &def );
+		ENSURE( v->surfaceBrickCount == 0 );
+		b3VoxelData_FillBox( v, 0, 0, 0, 24, 24, 24, true );
+		// 3x3x3 bricks -> 26 surface bricks (center brick buried).
+		ENSURE( v->surfaceBrickCount == 26 );
+		ENSURE( v->surfaceBrickCount == CountSurfaceBricks( v ) );
+
+		// Hollow out center brick (1,1,1) -> all 27 bricks become surface bricks.
+		b3VoxelEdit e = { 12, 12, 12, 0, 0 };
+		b3VoxelData_SetCells( v, &e, 1 );
+		ENSURE( v->surfaceBrickCount == 27 );
+		ENSURE( v->surfaceBrickCount == CountSurfaceBricks( v ) );
+
+		b3VoxelData* cloned = b3CloneVoxelData( v );
+		ENSURE( cloned->surfaceBrickCount == 27 );
+
+		// Re-fill center cell -> center brick buried again (26 surface bricks).
+		e.solid = 1;
+		b3VoxelData_SetCells( v, &e, 1 );
+		ENSURE( v->surfaceBrickCount == 26 );
+		ENSURE( v->surfaceBrickCount == CountSurfaceBricks( v ) );
+
+		// Snapshot round-trip keeps surfaceBrickCount consistent.
+		b3WorldDef wdef = b3DefaultWorldDef();
+		b3WorldId sw1 = b3CreateWorld( &wdef );
+		b3BodyDef sbd = b3DefaultBodyDef();
+		b3BodyId sb = b3CreateBody( sw1, &sbd );
+		b3ShapeDef sd = b3DefaultShapeDef();
+		b3CreateVoxelShape( sb, &sd, v );
+
+		b3World* raw1 = b3GetUnlockedWorldFromId( sw1 );
+		b3Recording rec = { 0 };
+		b3RecBuffer buf = { 0 };
+		buf.countOnly = true;
+		int snapBytes = b3SerializeWorld( raw1, &buf, &rec );
+		ENSURE( snapBytes > 0 );
+		buf.countOnly = false;
+		buf.size = 0;
+		buf.capacity = snapBytes;
+		buf.data = (uint8_t*)malloc( (size_t)snapBytes );
+		b3SerializeWorld( raw1, &buf, &rec );
+
+		b3WorldId sw2 = b3CreateWorld( &wdef );
+		b3World* raw2 = b3GetUnlockedWorldFromId( sw2 );
+		b3RecReader rdr = { 0 };
+		bool ok = b3DeserializeIntoShell( buf.data, buf.size, raw2, &rdr );
+		free( buf.data );
+		ENSURE( ok );
+		b3Shape* restoredShape = b3Array_Get( raw2->shapes, 0 );
+		ENSURE( restoredShape->type == b3_voxelShape && restoredShape->voxel != NULL );
+		ENSURE( restoredShape->voxel->surfaceBrickCount == 26 );
+		ENSURE( restoredShape->voxel->surfaceBrickCount == CountSurfaceBricks( restoredShape->voxel ) );
+
+		b3DestroyVoxelData( cloned );
+		b3DestroyVoxelData( v );
+		b3DestroyWorld( sw2 );
+		b3DestroyWorld( sw1 );
+	}
+
+	return 0;
+}
+
 int VoxelTest( void )
 {
 	RUN_SUBTEST( TestBrickPoolAndHalo );
@@ -1216,5 +1595,6 @@ int VoxelTest( void )
 	RUN_SUBTEST( TestMoverPreSolveAndDynamic );
 	RUN_SUBTEST( TestDeterminism );
 	RUN_SUBTEST( TestAuditRegressions );
+	RUN_SUBTEST( TestM4Regressions );
 	return 0;
 }

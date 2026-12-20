@@ -9,6 +9,7 @@
 #include "manifold.h"
 #include "physics_world.h"
 #include "shape.h"
+#include "simd.h"
 
 #include "box3d/constants.h"
 #include "box3d/math_functions.h"
@@ -1378,8 +1379,62 @@ void b3GatherVoxelHullCandidates( b3VoxelCandList* out, const b3VoxelData* data,
 	const b3Plane* localPlanes = b3GetHullPlanes( hullB );
 	b3Matrix3 rot = b3MakeMatrixFromQuat( xfBtoA.q );
 
+	b3FloatW4 tx = b3SplatW4( xfBtoA.p.x );
+	b3FloatW4 ty = b3SplatW4( xfBtoA.p.y );
+	b3FloatW4 tz = b3SplatW4( xfBtoA.p.z );
+	b3FloatW4 rxx = b3SplatW4( rot.cx.x ), rxy = b3SplatW4( rot.cy.x ), rxz = b3SplatW4( rot.cz.x );
+	b3FloatW4 ryx = b3SplatW4( rot.cx.y ), ryy = b3SplatW4( rot.cy.y ), ryz = b3SplatW4( rot.cz.y );
+	b3FloatW4 rzx = b3SplatW4( rot.cx.z ), rzy = b3SplatW4( rot.cy.z ), rzz = b3SplatW4( rot.cz.z );
+	b3FloatW4 minX = b3SplatW4( FLT_MAX ), minY = b3SplatW4( FLT_MAX ), minZ = b3SplatW4( FLT_MAX );
+	b3FloatW4 maxX = b3SplatW4( -FLT_MAX ), maxY = b3SplatW4( -FLT_MAX ), maxZ = b3SplatW4( -FLT_MAX );
+
+	int i = 0;
+	for ( ; i + 4 <= vCount; i += 4 )
+	{
+		b3FloatW4 lx = b3SetW4( localPts[i].x, localPts[i + 1].x, localPts[i + 2].x, localPts[i + 3].x );
+		b3FloatW4 ly = b3SetW4( localPts[i].y, localPts[i + 1].y, localPts[i + 2].y, localPts[i + 3].y );
+		b3FloatW4 lz = b3SetW4( localPts[i].z, localPts[i + 1].z, localPts[i + 2].z, localPts[i + 3].z );
+
+		b3FloatW4 wx = b3AddW4( tx, b3MulAddW4( b3MulAddW4( b3MulW4( rxx, lx ), rxy, ly ), rxz, lz ) );
+		b3FloatW4 wy = b3AddW4( ty, b3MulAddW4( b3MulAddW4( b3MulW4( ryx, lx ), ryy, ly ), ryz, lz ) );
+		b3FloatW4 wz = b3AddW4( tz, b3MulAddW4( b3MulAddW4( b3MulW4( rzx, lx ), rzy, ly ), rzz, lz ) );
+
+		b3StoreW4( pX + i, wx );
+		b3StoreW4( pY + i, wy );
+		b3StoreW4( pZ + i, wz );
+
+		minX = b3MinW4( minX, wx );
+		minY = b3MinW4( minY, wy );
+		minZ = b3MinW4( minZ, wz );
+		maxX = b3MaxW4( maxX, wx );
+		maxY = b3MaxW4( maxY, wy );
+		maxZ = b3MaxW4( maxZ, wz );
+
+		ptsInA[i] = (b3Vec3){ pX[i], pY[i], pZ[i] };
+		ptsInA[i + 1] = (b3Vec3){ pX[i + 1], pY[i + 1], pZ[i + 1] };
+		ptsInA[i + 2] = (b3Vec3){ pX[i + 2], pY[i + 2], pZ[i + 2] };
+		ptsInA[i + 3] = (b3Vec3){ pX[i + 3], pY[i + 3], pZ[i + 3] };
+	}
+
+	float mnX[4], mnY[4], mnZ[4], mxX[4], mxY[4], mxZ[4];
+	b3StoreW4( mnX, minX );
+	b3StoreW4( mnY, minY );
+	b3StoreW4( mnZ, minZ );
+	b3StoreW4( mxX, maxX );
+	b3StoreW4( mxY, maxY );
+	b3StoreW4( mxZ, maxZ );
+
 	b3AABB hullAABB = { { FLT_MAX, FLT_MAX, FLT_MAX }, { -FLT_MAX, -FLT_MAX, -FLT_MAX } };
-	for ( int i = 0; i < vCount; ++i )
+	for ( int k = 0; k < 4; ++k )
+	{
+		hullAABB.lowerBound.x = b3MinFloat( hullAABB.lowerBound.x, mnX[k] );
+		hullAABB.lowerBound.y = b3MinFloat( hullAABB.lowerBound.y, mnY[k] );
+		hullAABB.lowerBound.z = b3MinFloat( hullAABB.lowerBound.z, mnZ[k] );
+		hullAABB.upperBound.x = b3MaxFloat( hullAABB.upperBound.x, mxX[k] );
+		hullAABB.upperBound.y = b3MaxFloat( hullAABB.upperBound.y, mxY[k] );
+		hullAABB.upperBound.z = b3MaxFloat( hullAABB.upperBound.z, mxZ[k] );
+	}
+	for ( ; i < vCount; ++i )
 	{
 		b3Vec3 p = b3Add( xfBtoA.p, b3MulMV( rot, localPts[i] ) );
 		ptsInA[i] = p;
