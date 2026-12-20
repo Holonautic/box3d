@@ -9,6 +9,7 @@
 #include "platform.h"
 
 #include "box3d/collision.h"
+#include "box3d/math_functions.h"
 #include "box3d/types.h"
 
 #include <stdbool.h>
@@ -88,6 +89,83 @@ static inline void b3VoxelBitSet( uint64_t* bits, int index )
 static inline void b3VoxelBitClear( uint64_t* bits, int index )
 {
 	bits[index >> 6] &= ~( 1ULL << ( index & 63 ) );
+}
+
+// Fast conservative solid-occupancy test over a local-space query AABB using solidBricks.
+static inline bool b3VoxelHasSolidInBox( const b3VoxelData* data, b3AABB qBox )
+{
+	if ( data == NULL || data->solidCellCount <= 0 || !b3AABB_Overlaps( qBox, data->tightLocalAABB ) )
+	{
+		return false;
+	}
+
+	float invH = data->invCellSize;
+	int cx0 = (int)floorf( ( qBox.lowerBound.x - data->origin.x ) * invH );
+	int cy0 = (int)floorf( ( qBox.lowerBound.y - data->origin.y ) * invH );
+	int cz0 = (int)floorf( ( qBox.lowerBound.z - data->origin.z ) * invH );
+	int cx1 = (int)floorf( ( qBox.upperBound.x - data->origin.x ) * invH );
+	int cy1 = (int)floorf( ( qBox.upperBound.y - data->origin.y ) * invH );
+	int cz1 = (int)floorf( ( qBox.upperBound.z - data->origin.z ) * invH );
+	if ( cx1 < 0 || cy1 < 0 || cz1 < 0 || cx0 >= data->cellCountX || cy0 >= data->cellCountY || cz0 >= data->cellCountZ )
+	{
+		return false;
+	}
+
+	int bx0 = b3MaxInt( 0, cx0 ) >> 3;
+	int by0 = b3MaxInt( 0, cy0 ) >> 3;
+	int bz0 = b3MaxInt( 0, cz0 ) >> 3;
+	int bx1 = b3MinInt( data->cellCountX - 1, cx1 ) >> 3;
+	int by1 = b3MinInt( data->cellCountY - 1, cy1 ) >> 3;
+	int bz1 = b3MinInt( data->cellCountZ - 1, cz1 ) >> 3;
+
+	if ( data->brickCountX == 8 && data->brickCountY == 8 )
+	{
+		uint8_t xRow = (uint8_t)( ( ( 1u << ( bx1 - bx0 + 1 ) ) - 1u ) << bx0 );
+		uint64_t xyMask = 0x0101010101010101ULL * (uint64_t)xRow;
+		int ySpan = by1 - by0 + 1;
+		uint64_t yMask = ( ySpan == 8 ) ? ~0ULL : ( ( ( 1ULL << ( ySpan << 3 ) ) - 1ULL ) << ( by0 << 3 ) );
+		xyMask &= yMask;
+		uint64_t hit = 0ULL;
+		for ( int bz = bz0; bz <= bz1; ++bz )
+		{
+			hit |= data->solidBricks[bz] & xyMask;
+		}
+		return hit != 0ULL;
+	}
+
+	if ( data->maskWordCount == 1 )
+	{
+		int xSpan = bx1 - bx0 + 1;
+		uint64_t xMask = ( xSpan == 64 ) ? ~0ULL : ( ( ( 1ULL << xSpan ) - 1ULL ) << bx0 );
+		uint64_t hit = 0ULL;
+		uint64_t w = data->solidBricks[0];
+		for ( int bz = bz0; bz <= bz1; ++bz )
+		{
+			int zBase = bz * data->brickCountY;
+			for ( int by = by0; by <= by1; ++by )
+			{
+				int shift = ( zBase + by ) * data->brickCountX;
+				hit |= w & ( xMask << shift );
+			}
+		}
+		return hit != 0ULL;
+	}
+
+	for ( int bz = bz0; bz <= bz1; ++bz )
+	{
+		for ( int by = by0; by <= by1; ++by )
+		{
+			int rowBase = ( bz * data->brickCountY + by ) * data->brickCountX;
+			for ( int bx = bx0; bx <= bx1; ++bx )
+			{
+				if ( b3VoxelBitTest( data->solidBricks, rowBase + bx ) )
+				{
+					return true;
+				}
+			}
+		}
+	}
+	return false;
 }
 
 // Read any cell in [-1..=cellCount] branchlessly through the padded directory.
@@ -605,11 +683,12 @@ b3TOIOutput b3VoxelTimeOfImpact( const b3VoxelData* data, const b3Shape* shapeB,
 // Narrowphase entry points (voxel_contact.c).
 bool b3ComputeVoxelManifolds( b3World* world, b3Contact* contact, const b3Shape* shapeA, const b3WorldTransform* transformA,
 							  const b3Shape* shapeB, const b3WorldTransform* transformB, b3Vec3 localCenterB,
-							  bool enableSpeculative, bool flip, const b3Arena* parentArena );
+							  bool enableSpeculative, bool flip, const b3Transform* cachedXfBtoA,
+							  const b3Arena* parentArena );
 
 bool b3ComputeVoxelPairManifolds( b3World* world, b3Contact* contact, const b3Shape* shapeA, const b3WorldTransform* transformA,
 								  const b3Shape* shapeB, const b3WorldTransform* transformB, b3Vec3 localCenterB,
-								  bool enableSpeculative, const b3Arena* parentArena );
+								  bool enableSpeculative, const b3Transform* cachedXfBtoA, const b3Arena* parentArena );
 
 // Standalone collision helper (used by tests & benchmarks).
 int b3CollideVoxelAndShape( b3Manifold* manifolds, int capacity, const b3VoxelData* data, const b3Shape* shapeB,

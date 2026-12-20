@@ -119,7 +119,7 @@ static inline void b3VoxHaloValidRange( int cellCount, int bCount, int b, int* v
 	else
 	{
 		*v0 = 0;
-		*v1 = b3MinInt( 8, cellCount - b * 8 );
+		*v1 = b3MinInt( 8, cellCount + 1 - b * 8 );
 	}
 }
 

@@ -786,12 +786,58 @@ static int b3CollideVoxelInternal( b3Manifold* outManifolds, int maxManifolds, c
 	return count;
 }
 
+static inline b3AABB b3VoxelQueryBoxForShape( const b3Shape* shapeB, b3Transform xfBtoA, float specDist, bool* outValid )
+{
+	b3AABB localBox;
+	switch ( shapeB->type )
+	{
+		case b3_sphereShape:
+		{
+			float r = shapeB->sphere.radius;
+			b3Vec3 rv = { r, r, r };
+			localBox.lowerBound = b3Sub( shapeB->sphere.center, rv );
+			localBox.upperBound = b3Add( shapeB->sphere.center, rv );
+			break;
+		}
+		case b3_capsuleShape:
+		{
+			float r = shapeB->capsule.radius;
+			b3Vec3 rv = { r, r, r };
+			localBox.lowerBound = b3Sub( b3Min( shapeB->capsule.center1, shapeB->capsule.center2 ), rv );
+			localBox.upperBound = b3Add( b3Max( shapeB->capsule.center1, shapeB->capsule.center2 ), rv );
+			break;
+		}
+		case b3_hullShape:
+			localBox = shapeB->hull->aabb;
+			break;
+		default:
+			*outValid = false;
+			return (b3AABB){ 0 };
+	}
+
+	*outValid = true;
+	return b3AABB_Inflate( b3AABB_Transform( xfBtoA, localBox ), specDist + 1.0e-5f );
+}
+
 bool b3ComputeVoxelManifolds( b3World* world, b3Contact* contact, const b3Shape* shapeA, const b3WorldTransform* transformA,
 							  const b3Shape* shapeB, const b3WorldTransform* transformB, b3Vec3 localCenterB,
-							  bool enableSpeculative, bool flip, const b3Arena* parentArena )
+							  bool enableSpeculative, bool flip, const b3Transform* cachedXfBtoA,
+							  const b3Arena* parentArena )
 {
+	b3Transform xfBtoA = cachedXfBtoA != NULL ? *cachedXfBtoA : b3InvMulWorldTransforms( *transformA, *transformB );
+	const float specDist = enableSpeculative ? B3_SPECULATIVE_DISTANCE : 0.0f;
+	bool validQueryBox = false;
+	b3AABB qBox = b3VoxelQueryBoxForShape( shapeB, xfBtoA, specDist, &validQueryBox );
+	if ( !validQueryBox || !b3VoxelHasSolidInBox( shapeA->voxel, qBox ) )
+	{
+		if ( contact->manifoldCount > 0 )
+		{
+			b3ResizeContactManifolds( world, contact, 0 );
+		}
+		return false;
+	}
+
 	b3Arena arena = *parentArena;
-	b3Transform xfBtoA = b3InvMulWorldTransforms( *transformA, *transformB );
 	b3Manifold localManifolds[B3_MAX_MANIFOLDS];
 	int count = b3CollideVoxelInternal( localManifolds, B3_MAX_MANIFOLDS, shapeA->voxel, shapeB, xfBtoA,
 										enableSpeculative, &arena );
@@ -808,11 +854,18 @@ bool b3ComputeVoxelManifolds( b3World* world, b3Contact* contact, const b3Shape*
 
 bool b3ComputeVoxelPairManifolds( b3World* world, b3Contact* contact, const b3Shape* shapeA, const b3WorldTransform* transformA,
 								  const b3Shape* shapeB, const b3WorldTransform* transformB, b3Vec3 localCenterB,
-								  bool enableSpeculative, const b3Arena* parentArena )
+								  bool enableSpeculative, const b3Transform* cachedXfBtoA, const b3Arena* parentArena )
 {
-	b3Arena arena = *parentArena;
 	const b3VoxelData* dataA = shapeA->voxel;
 	const b3VoxelData* dataB = shapeB->voxel;
+	if ( dataA == NULL || dataB == NULL || dataA->solidCellCount <= 0 || dataB->solidCellCount <= 0 )
+	{
+		if ( contact->manifoldCount > 0 )
+		{
+			b3ResizeContactManifolds( world, contact, 0 );
+		}
+		return false;
+	}
 
 	// Orient B as the smaller shape (fewer surface bricks / cells) for asymmetric pruning.
 	int surfA = dataA->surfaceBrickCount;
@@ -825,9 +878,29 @@ bool b3ComputeVoxelPairManifolds( b3World* world, b3Contact* contact, const b3Sh
 	const b3WorldTransform* xfRef = swapped ? transformB : transformA;
 	const b3WorldTransform* xfInc = swapped ? transformA : transformB;
 
-	b3Transform xfIncToRef = b3InvMulWorldTransforms( *xfRef, *xfInc );
+	b3Transform xfIncToRef;
+	if ( cachedXfBtoA != NULL )
+	{
+		xfIncToRef = swapped ? b3InvertTransform( *cachedXfBtoA ) : *cachedXfBtoA;
+	}
+	else
+	{
+		xfIncToRef = b3InvMulWorldTransforms( *xfRef, *xfInc );
+	}
 	const float linearSlop = B3_LINEAR_SLOP;
 	const float specDist = enableSpeculative ? B3_SPECULATIVE_DISTANCE : 0.0f;
+
+	b3AABB qBox = b3AABB_Inflate( b3AABB_Transform( xfIncToRef, incShape->voxel->tightLocalAABB ), specDist + 1.0e-5f );
+	if ( !b3VoxelHasSolidInBox( refShape->voxel, qBox ) )
+	{
+		if ( contact->manifoldCount > 0 )
+		{
+			b3ResizeContactManifolds( world, contact, 0 );
+		}
+		return false;
+	}
+
+	b3Arena arena = *parentArena;
 
 	b3VoxelCandList cands = {
 		.arena = &arena,

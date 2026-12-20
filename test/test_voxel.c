@@ -1374,7 +1374,7 @@ static int TestM4Regressions( void )
 		b3Contact cSwapped = { 0 };
 		b3Arena arena = b3CreateArena( 64 * 1024 );
 		bool hitSwapped = b3ComputeVoxelPairManifolds( world, &cSwapped, sOut, &simOut->transform, sTree, &simTree->transform,
-													   simTree->localCenter, true, &arena );
+													   simTree->localCenter, true, NULL, &arena );
 		ENSURE( hitSwapped && cSwapped.manifoldCount > 0 );
 		for ( int i = 0; i < cSwapped.manifoldCount; ++i )
 		{
@@ -1391,7 +1391,7 @@ static int TestM4Regressions( void )
 		// Test swapped = false (tree is shapeA, outcrop is shapeB -> b3_meshContactTriangleB must be 0!).
 		b3Contact cUnswapped = { 0 };
 		bool hitUnswapped = b3ComputeVoxelPairManifolds( world, &cUnswapped, sTree, &simTree->transform, sOut, &simOut->transform,
-														 simOut->localCenter, true, &arena );
+														 simOut->localCenter, true, NULL, &arena );
 		ENSURE( hitUnswapped && cUnswapped.manifoldCount > 0 );
 		for ( int i = 0; i < cUnswapped.manifoldCount; ++i )
 		{
@@ -1585,6 +1585,261 @@ static int TestM4Regressions( void )
 	return 0;
 }
 
+static int TestM4AuditFixes( void )
+{
+	// 1. [FIX 1] b3VoxelHasSolidInBox across 64^3 (8x8 fast path), 32^3 (single-word fast path), and general path.
+	{
+		// 64^3 fast path (brickCountX == 8 && brickCountY == 8)
+		b3VoxelDef d64 = b3DefaultVoxelDef();
+		d64.cellSize = 0.1f;
+		d64.cellCountX = 64;
+		d64.cellCountY = 64;
+		d64.cellCountZ = 64;
+		b3VoxelData* v64 = b3CreateVoxelData( &d64 );
+		b3VoxelData_FillBox( v64, 0, 0, 0, 64, 2, 64, true );
+		b3VoxelData_FillBox( v64, 0, 56, 0, 8, 64, 8, true );
+		b3AABB air64 = { { 2.0f, 1.5f, 2.0f }, { 5.0f, 4.0f, 5.0f } };
+		b3AABB floor64 = { { 2.0f, 0.15f, 2.0f }, { 2.5f, 0.5f, 2.5f } };
+		b3AABB crown64 = { { 0.1f, 5.7f, 0.1f }, { 0.7f, 6.2f, 0.7f } };
+		ENSURE( !b3VoxelHasSolidInBox( v64, air64 ) );
+		ENSURE( b3VoxelHasSolidInBox( v64, floor64 ) );
+		ENSURE( b3VoxelHasSolidInBox( v64, crown64 ) );
+		b3DestroyVoxelData( v64 );
+
+		// 32^3 fast path (maskWordCount == 1)
+		b3VoxelDef d32 = b3DefaultVoxelDef();
+		d32.cellSize = 0.1f;
+		d32.cellCountX = 32;
+		d32.cellCountY = 32;
+		d32.cellCountZ = 32;
+		b3VoxelData* v32 = b3CreateVoxelData( &d32 );
+		b3VoxelData_FillBox( v32, 24, 24, 24, 30, 30, 30, true );
+		b3AABB air32 = { { 0.0f, 0.0f, 0.0f }, { 2.3f, 2.3f, 2.3f } };
+		b3AABB hit32 = { { 2.5f, 2.5f, 2.5f }, { 2.7f, 2.7f, 2.7f } };
+		ENSURE( !b3VoxelHasSolidInBox( v32, air32 ) );
+		ENSURE( b3VoxelHasSolidInBox( v32, hit32 ) );
+		b3DestroyVoxelData( v32 );
+
+		// 40^3 general path (5x5x5 = 125 bricks, maskWordCount == 2)
+		b3VoxelDef d40 = b3DefaultVoxelDef();
+		d40.cellSize = 0.1f;
+		d40.cellCountX = 40;
+		d40.cellCountY = 40;
+		d40.cellCountZ = 40;
+		b3VoxelData* v40 = b3CreateVoxelData( &d40 );
+		b3VoxelData_FillBox( v40, 32, 32, 32, 36, 36, 36, true );
+		b3AABB air40 = { { 0.0f, 0.0f, 0.0f }, { 3.1f, 3.1f, 3.1f } };
+		b3AABB hit40 = { { 3.3f, 3.3f, 3.3f }, { 3.5f, 3.5f, 3.5f } };
+		ENSURE( !b3VoxelHasSolidInBox( v40, air40 ) );
+		ENSURE( b3VoxelHasSolidInBox( v40, hit40 ) );
+		b3DestroyVoxelData( v40 );
+
+		// Fast sphere moving > 2 cm/frame inside empty space of 64^3 chunk produces zero contacts,
+		// and a sphere exiting solid ground cleanly drops manifolds to 0.
+		b3WorldDef wdef = b3DefaultWorldDef();
+		wdef.gravity = b3Vec3_zero;
+		b3WorldId worldId = b3CreateWorld( &wdef );
+		b3BodyDef sbd = b3DefaultBodyDef();
+		b3BodyId ground = b3CreateBody( worldId, &sbd );
+		b3VoxelData* chunk = b3CreateVoxelData( &d64 );
+		b3VoxelData_FillBox( chunk, 0, 0, 0, 64, 1, 64, true );
+		b3VoxelData_FillBox( chunk, 0, 60, 0, 8, 64, 8, true );
+		b3ShapeDef sd = b3DefaultShapeDef();
+		b3CreateVoxelShape( ground, &sd, chunk );
+		b3DestroyVoxelData( chunk );
+
+		b3BodyDef dbd = b3DefaultBodyDef();
+		dbd.type = b3_dynamicBody;
+		dbd.position = (b3Pos){ 3.2, 2.0, 3.2 };
+		dbd.linearVelocity = (b3Vec3){ 2.0f, 0.0f, 0.0f };
+		b3BodyId mover = b3CreateBody( worldId, &dbd );
+		b3Sphere sph = { b3Vec3_zero, 0.08f };
+		b3CreateSphereShape( mover, &sd, &sph );
+		for ( int i = 0; i < 10; ++i )
+		{
+			b3World_Step( worldId, 1.0f / 60.0f, 4 );
+			b3ContactData cd[4];
+			ENSURE( b3Body_GetContactData( mover, cd, 4 ) == 0 );
+		}
+
+		// Start resting on floor, then lift into empty air -> contact clears cleanly.
+		b3Body_SetTransform( mover, (b3Pos){ 3.2, 0.16, 3.2 }, b3Quat_identity );
+		b3Body_SetLinearVelocity( mover, (b3Vec3){ 0.0f, -0.5f, 0.0f } );
+		b3World_Step( worldId, 1.0f / 60.0f, 4 );
+		b3ContactData cd[4];
+		ENSURE( b3Body_GetContactData( mover, cd, 4 ) > 0 );
+		b3Body_SetTransform( mover, (b3Pos){ 3.2, 3.0, 3.2 }, b3Quat_identity );
+		b3Body_SetLinearVelocity( mover, b3Vec3_zero );
+		b3World_Step( worldId, 1.0f / 60.0f, 4 );
+		ENSURE( b3Body_GetContactData( mover, cd, 4 ) == 0 );
+
+		b3DestroyWorld( worldId );
+	}
+
+	// 2. [WARN-2] Multi-material voxel-pair hit event respects b3_meshContactTriangleB.
+	{
+		b3WorldDef wdef = b3DefaultWorldDef();
+		wdef.gravity = b3Vec3_zero;
+		b3WorldId worldId = b3CreateWorld( &wdef );
+
+		// shapeA: smaller voxel grid (1 brick), material ids {101, 202}, brick uses material 0 (101).
+		b3VoxelDef defSmall = b3DefaultVoxelDef();
+		defSmall.cellSize = 0.1f;
+		defSmall.cellCountX = 8;
+		defSmall.cellCountY = 8;
+		defSmall.cellCountZ = 8;
+		b3VoxelData* smallV = b3CreateVoxelData( &defSmall );
+		b3VoxelEdit eSmall = { 2, 0, 2, 1, 0 };
+		b3VoxelData_SetCells( smallV, &eSmall, 1 );
+
+		// shapeB: larger voxel grid (more surface bricks -> swapped = true), material ids {303, 404}.
+		b3VoxelDef defBig = b3DefaultVoxelDef();
+		defBig.cellSize = 0.1f;
+		defBig.cellCountX = 24;
+		defBig.cellCountY = 16;
+		defBig.cellCountZ = 24;
+		b3VoxelData* bigV = b3CreateVoxelData( &defBig );
+		b3VoxelData_FillBox( bigV, 0, 0, 0, 24, 4, 24, true );
+		// Tag brick (1,0,1) with material index 1 (404).
+		for ( int z = 8; z < 16; ++z )
+		{
+			for ( int x = 8; x < 16; ++x )
+			{
+				b3VoxelEdit eb = { x, 3, z, 1, 1 };
+				b3VoxelData_SetCells( bigV, &eb, 1 );
+			}
+		}
+
+		b3SurfaceMaterial matsA[2] = { b3DefaultSurfaceMaterial(), b3DefaultSurfaceMaterial() };
+		matsA[0].userMaterialId = 101ULL;
+		matsA[1].userMaterialId = 202ULL;
+		b3SurfaceMaterial matsB[2] = { b3DefaultSurfaceMaterial(), b3DefaultSurfaceMaterial() };
+		matsB[0].userMaterialId = 303ULL;
+		matsB[1].userMaterialId = 404ULL;
+
+		// Place smallV (shapeA) dropping onto bigV (shapeB) brick (1,0,1) (x,z in [0.8, 1.6], top y=0.4).
+		b3BodyDef bdA = b3DefaultBodyDef();
+		bdA.type = b3_dynamicBody;
+		bdA.position = (b3Pos){ 1.0, 0.48, 1.0 };
+		bdA.linearVelocity = (b3Vec3){ 0.0f, -5.0f, 0.0f };
+		b3BodyId bodyA = b3CreateBody( worldId, &bdA );
+		b3ShapeDef sdA = b3DefaultShapeDef();
+		sdA.enableHitEvents = true;
+		sdA.density = 1.0f;
+		sdA.materials = matsA;
+		sdA.materialCount = 2;
+		b3ShapeId smallShapeId = b3CreateVoxelShape( bodyA, &sdA, smallV );
+
+		b3BodyDef bdB = b3DefaultBodyDef();
+		bdB.type = b3_staticBody;
+		bdB.position = (b3Pos){ 0.0, 0.0, 0.0 };
+		b3BodyId bodyB = b3CreateBody( worldId, &bdB );
+		b3ShapeDef sdB = b3DefaultShapeDef();
+		sdB.enableHitEvents = true;
+		sdB.materials = matsB;
+		sdB.materialCount = 2;
+		b3CreateVoxelShape( bodyB, &sdB, bigV );
+
+		bool sawHit = false;
+		for ( int i = 0; i < 20; ++i )
+		{
+			b3World_Step( worldId, 1.0f / 60.0f, 4 );
+			b3ContactEvents ev = b3World_GetContactEvents( worldId );
+			if ( ev.hitCount > 0 )
+			{
+				b3ContactHitEvent h = ev.hitEvents[0];
+				bool smallIsA = ( h.shapeIdA.index1 == smallShapeId.index1 );
+				uint64_t idSmall = smallIsA ? h.userMaterialIdA : h.userMaterialIdB;
+				uint64_t idBig = smallIsA ? h.userMaterialIdB : h.userMaterialIdA;
+				ENSURE( idSmall == 101ULL );
+				ENSURE( idBig == 404ULL );
+				sawHit = true;
+				break;
+			}
+		}
+		ENSURE( sawHit );
+
+		b3DestroyVoxelData( smallV );
+		b3DestroyVoxelData( bigV );
+		b3DestroyWorld( worldId );
+	}
+
+	// 3. [WARN-3] Diagonal + halo on % 8 != 0 tail brick (brick (0, -1, 0), cell (5, -1, 0)).
+	{
+		b3VoxelDef oddDef = b3DefaultVoxelDef();
+		oddDef.cellSize = 0.02f;
+		oddDef.cellCountX = 5;
+		oddDef.cellCountY = 5;
+		oddDef.cellCountZ = 5;
+		b3VoxelData* v = b3CreateVoxelData( &oddDef );
+
+		// Collapse-to-EMPTY check: (5, -1, 0) and (2, -1, 0) both live in halo brick (0, -1, 0).
+		b3VoxelEdit hSet[2] = { { 5, -1, 0, 1, 0 }, { 2, -1, 0, 1, 0 } };
+		b3VoxelData_SetCells( v, hSet, 2 );
+		ENSURE( b3VoxelData_GetCell( v, 5, -1, 0 ) == true );
+		b3VoxelEdit hClr = { 2, -1, 0, 0, 0 };
+		b3VoxelData_SetCells( v, &hClr, 1 );
+		ENSURE( b3VoxelData_GetCell( v, 5, -1, 0 ) == true );
+
+		// Collapse-to-FULL check: fill all valid diagonal halo cells in brick (0, -1, 0) except (5, -1, 0).
+		b3VoxelData_FillBox( v, -1, -1, -1, 6, 0, 6, true );
+		b3VoxelEdit hHole = { 5, -1, 0, 0, 0 };
+		b3VoxelData_SetCells( v, &hHole, 1 );
+		ENSURE( b3VoxelData_GetCell( v, 5, -1, 0 ) == false );
+		b3VoxelEdit hFill = { 2, -1, 0, 1, 0 };
+		b3VoxelData_SetCells( v, &hFill, 1 );
+		ENSURE( b3VoxelData_GetCell( v, 5, -1, 0 ) == false );
+		b3DestroyVoxelData( v );
+	}
+
+	// 4. [WARN-1] 25 m/s dynamic b3_voxelShape drop onto a 10 cm static b3_voxelShape floor.
+	// Moving b3_voxelShape CCD is intentionally off (solver.c:538; no voxel-vs-voxel TOI);
+	// verify no assert/crash and record whether the fast 10 cm block passes through.
+	{
+		b3WorldDef wdef = b3DefaultWorldDef();
+		b3WorldId worldId = b3CreateWorld( &wdef );
+		b3BodyDef sbd = b3DefaultBodyDef();
+		b3BodyId ground = b3CreateBody( worldId, &sbd );
+		b3VoxelDef floorDef = b3DefaultVoxelDef();
+		floorDef.cellSize = 0.1f;
+		floorDef.cellCountX = 32;
+		floorDef.cellCountY = 4;
+		floorDef.cellCountZ = 32;
+		b3VoxelData* floorV = b3CreateVoxelData( &floorDef );
+		b3VoxelData_FillBox( floorV, 0, 0, 0, 32, 1, 32, true );
+		b3ShapeDef sd = b3DefaultShapeDef();
+		b3CreateVoxelShape( ground, &sd, floorV );
+		b3DestroyVoxelData( floorV );
+
+		b3BodyDef dbd = b3DefaultBodyDef();
+		dbd.type = b3_dynamicBody;
+		dbd.position = (b3Pos){ 1.5, 0.25, 1.5 };
+		dbd.linearVelocity = (b3Vec3){ 0.0f, -25.0f, 0.0f };
+		b3BodyId drop = b3CreateBody( worldId, &dbd );
+		b3VoxelDef cubeDef = b3DefaultVoxelDef();
+		cubeDef.cellSize = 0.02f;
+		cubeDef.cellCountX = 5;
+		cubeDef.cellCountY = 5;
+		cubeDef.cellCountZ = 5;
+		b3VoxelData* cubeV = b3CreateVoxelData( &cubeDef );
+		b3VoxelData_FillBox( cubeV, 0, 0, 0, 5, 5, 5, true );
+		sd.density = 1.0f;
+		b3CreateVoxelShape( drop, &sd, cubeV );
+		b3DestroyVoxelData( cubeV );
+
+		for ( int i = 0; i < 10; ++i )
+		{
+			b3World_Step( worldId, 1.0f / 72.0f, 4 );
+		}
+		b3Pos endPos = b3Body_GetPosition( drop );
+		printf( "  [WARN-1] 25 m/s voxel drop onto 10 cm floor ended at y=%.3f (%s)\n", (double)endPos.y,
+				endPos.y < 0.0 ? "tunneled" : "stopped" );
+		b3DestroyWorld( worldId );
+	}
+
+	return 0;
+}
+
 int VoxelTest( void )
 {
 	RUN_SUBTEST( TestBrickPoolAndHalo );
@@ -1596,5 +1851,6 @@ int VoxelTest( void )
 	RUN_SUBTEST( TestDeterminism );
 	RUN_SUBTEST( TestAuditRegressions );
 	RUN_SUBTEST( TestM4Regressions );
+	RUN_SUBTEST( TestM4AuditFixes );
 	return 0;
 }

@@ -3359,19 +3359,25 @@ uint64_t b3GetShapeUserMaterialId( const b3Shape* shape, int childIndex, int tri
 	int materialIndex = 0;
 	if ( shape->type == b3_meshShape )
 	{
-		const uint8_t* indices = b3GetMeshMaterialIndices( shape->mesh.data );
-		if ( indices != NULL )
+		if ( triangleIndex >= 0 )
 		{
-			materialIndex = indices[triangleIndex];
+			const uint8_t* indices = b3GetMeshMaterialIndices( shape->mesh.data );
+			if ( indices != NULL )
+			{
+				materialIndex = indices[triangleIndex];
+			}
 		}
 	}
 	else if ( shape->type == b3_heightShape )
 	{
-		materialIndex = b3GetHeightFieldMaterial( shape->heightField, triangleIndex );
+		if ( triangleIndex >= 0 )
+		{
+			materialIndex = b3GetHeightFieldMaterial( shape->heightField, triangleIndex );
+		}
 	}
 	else if ( shape->type == b3_voxelShape )
 	{
-		if ( shape->voxel->brickMaterials != NULL )
+		if ( triangleIndex >= 0 && shape->voxel->brickMaterials != NULL )
 		{
 			int gx, gy, gz, fc;
 			if ( b3UnpackVoxelHit( shape->voxel, triangleIndex, &gx, &gy, &gz, &fc ) )
@@ -3383,7 +3389,7 @@ uint64_t b3GetShapeUserMaterialId( const b3Shape* shape, int childIndex, int tri
 	else if ( shape->type == b3_compoundShape )
 	{
 		b3ChildShape child = b3GetCompoundChild( shape->compound, childIndex );
-		if ( child.type == b3_meshShape )
+		if ( child.type == b3_meshShape && triangleIndex >= 0 )
 		{
 			const uint8_t* indices = b3GetMeshMaterialIndices( child.mesh.data );
 			int meshMaterialIndex = indices != NULL ? indices[triangleIndex] : 0;

@@ -23,6 +23,7 @@
 #include "simd.h"
 #include "solver.h"
 #include "solver_set.h"
+#include "voxel.h"
 
 #include "box3d/box3d.h"
 #include "box3d/constants.h"
@@ -716,10 +717,32 @@ static void b3CollideTask( int startIndex, int endIndex, int workerIndex, void* 
 		b3WorldTransform transformA = bodySimA->transform;
 		b3WorldTransform transformB = bodySimB->transform;
 
+#if !defined( BOX3D_DOUBLE_PRECISION )
+		// Pre-recycle empty-air bailout for axis-aligned static voxel grids:
+		// reads live solidBricks directly (~1 cache line), works even when isFast or moving > recycleDistanceNonTouching.
+		if ( !wasTouching && shapeA->type == b3_voxelShape && b3IsStaticSimIndex( encodedA ) &&
+			 transformA.q.v.x == 0.0f && transformA.q.v.y == 0.0f && transformA.q.v.z == 0.0f )
+		{
+			float pad = speculativeDistance + 1.0e-4f;
+			b3AABB qBox = {
+				b3Sub( shapeB->aabb.lowerBound, transformA.p ),
+				b3Sub( shapeB->aabb.upperBound, transformA.p ),
+			};
+			qBox = b3AABB_Inflate( qBox, pad );
+			if ( !b3VoxelHasSolidInBox( shapeA->voxel, qBox ) )
+			{
+				contact->flags &= ~( b3_relativeTransformValid | b3_simRecycled | b3_simRecycleHint );
+				continue;
+			}
+		}
+#endif
+
 		// This is really just needed for mesh collision to prevent tunneling.
 		bool isFast = ( ( bodySimA->flags | bodySimB->flags ) & b3_isFast ) != 0;
 
 		float recycleTolerance = wasTouching ? recycleDistance : recycleDistanceNonTouching;
+		b3Transform xfBtoA;
+		bool hasXfBtoA = false;
 
 		// Contact recycling optimization. Please cite this library if you use this optimization.
 		// This is inspired by persistent contact manifolds used in some physics engines, such as PhysX.
@@ -736,6 +759,8 @@ static void b3CollideTask( int startIndex, int endIndex, int workerIndex, void* 
 			float angularDistance = b3MinFloat( angleA * angleA, angleB * angleB );
 
 			b3Transform xf = b3InvMulWorldTransforms( transformA, transformB );
+			xfBtoA = xf;
+			hasXfBtoA = true;
 			b3Transform xfc = contact->cachedRelativePose;
 			b3Vec3 maxExtentA = b3IsStaticSimIndex( encodedA ) ? b3Vec3_zero : bodySimA->maxExtent;
 			b3Vec3 maxExtentB = b3IsStaticSimIndex( encodedB ) ? b3Vec3_zero : bodySimB->maxExtent;
@@ -800,7 +825,7 @@ static void b3CollideTask( int startIndex, int endIndex, int workerIndex, void* 
 		contact->flags &= ~( b3_simRecycled | b3_simRecycleHint );
 		contact->cachedRotationA = transformA.q;
 		contact->cachedRotationB = transformB.q;
-		contact->cachedRelativePose = b3InvMulWorldTransforms( transformA, transformB );
+		contact->cachedRelativePose = hasXfBtoA ? xfBtoA : b3InvMulWorldTransforms( transformA, transformB );
 		contact->flags |= b3_relativeTransformValid;
 
 		// This updates solid contacts

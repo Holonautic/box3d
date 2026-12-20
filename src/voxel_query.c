@@ -262,6 +262,15 @@ bool b3VoxelFindEscape( const b3VoxelData* data, b3Vec3 localPoint, b3Vec3* outN
 	int py = (int)floorf( ( localPoint.y - data->origin.y ) * invH );
 	int pz = (int)floorf( ( localPoint.z - data->origin.z ) * invH );
 
+	if ( (unsigned)px >= (unsigned)data->cellCountX || (unsigned)py >= (unsigned)data->cellCountY ||
+		 (unsigned)pz >= (unsigned)data->cellCountZ )
+	{
+		return false;
+	}
+	if ( !b3VoxelBitTest( data->solidBricks, b3VoxelBrickBitIndex( data, px >> 3, py >> 3, pz >> 3 ) ) )
+	{
+		return false;
+	}
 	if ( !b3VoxelGetCellInterior( data, px, py, pz ) )
 	{
 		return false;

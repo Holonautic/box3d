@@ -855,20 +855,20 @@ bool b3UpdateContact( b3World* world, int workerIndex, b3Contact* contact, b3Sha
 			{
 				childShapeA.capsule = child.capsule;
 				touching = b3ComputeVoxelManifolds( world, contact, shapeB, transformB, &childShapeA, transformA,
-													localCenterB, enableSpeculative, true, arena );
+													localCenterB, enableSpeculative, true, NULL, arena );
 			}
 			else if ( child.type == b3_hullShape )
 			{
 				childShapeA.hull = child.hull;
 				b3WorldTransform xfChild = b3MulWorldTransforms( xfA, child.transform );
 				touching = b3ComputeVoxelManifolds( world, contact, shapeB, transformB, &childShapeA, &xfChild,
-													localCenterB, enableSpeculative, true, arena );
+													localCenterB, enableSpeculative, true, NULL, arena );
 			}
 			else if ( child.type == b3_sphereShape )
 			{
 				childShapeA.sphere = child.sphere;
 				touching = b3ComputeVoxelManifolds( world, contact, shapeB, transformB, &childShapeA, transformA,
-													localCenterB, enableSpeculative, true, arena );
+													localCenterB, enableSpeculative, true, NULL, arena );
 			}
 			else
 			{
@@ -959,15 +959,16 @@ bool b3UpdateContact( b3World* world, int workerIndex, b3Contact* contact, b3Sha
 	else if ( shapeA->type == b3_voxelShape )
 	{
 		bool enableSpeculative = ( contact->flags & b3_enableSpeculativePoints ) != 0;
+		const b3Transform* cachedXf = ( contact->flags & b3_relativeTransformValid ) ? &contact->cachedRelativePose : NULL;
 		if ( shapeB->type == b3_voxelShape )
 		{
 			touching = b3ComputeVoxelPairManifolds( world, contact, shapeA, transformA, shapeB, transformB,
-													localCenterB, enableSpeculative, arena );
+													localCenterB, enableSpeculative, cachedXf, arena );
 		}
 		else
 		{
 			touching = b3ComputeVoxelManifolds( world, contact, shapeA, transformA, shapeB, transformB,
-												localCenterB, enableSpeculative, false, arena );
+												localCenterB, enableSpeculative, false, cachedXf, arena );
 		}
 
 		B3_ASSERT( ( touching == true && contact->manifoldCount > 0 ) || ( touching == false && contact->manifoldCount == 0 ) );

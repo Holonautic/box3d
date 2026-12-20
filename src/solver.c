@@ -2070,6 +2070,7 @@ void b3BeginBullets( b3World* world, b3StepContext* stepContext )
 
 					bool found = false;
 					int triangleIndex = 0;
+					bool triangleOnB = false;
 					int manifoldCount = contact->manifoldCount;
 					b3Manifold* manifolds = contact->manifolds;
 					for ( int i = 0; i < manifoldCount; ++i )
@@ -2088,6 +2089,7 @@ void b3BeginBullets( b3World* world, b3StepContext* stepContext )
 								event.point = b3OffsetPos( midCenter, b3Lerp( mp->anchorA, mp->anchorB, 0.5f ) );
 								event.normal = manifold->normal;
 								triangleIndex = mp->triangleIndex;
+								triangleOnB = ( mp->meshFlags & b3_meshContactTriangleB ) != 0;
 								found = true;
 							}
 						}
@@ -2107,8 +2109,9 @@ void b3BeginBullets( b3World* world, b3StepContext* stepContext )
 
 						// shapeB is never a compound today (asserted in b3CreateContact), so the
 						// childIndex argument is irrelevant for it. shapeA carries the compound.
-						event.userMaterialIdA = b3GetShapeUserMaterialId( shapeA, contact->childIndex, triangleIndex );
-						event.userMaterialIdB = b3GetShapeUserMaterialId( shapeB, 0, triangleIndex );
+						// Voxel pairs may pack shapeB's cell index (flagged by b3_meshContactTriangleB).
+						event.userMaterialIdA = b3GetShapeUserMaterialId( shapeA, contact->childIndex, triangleOnB ? -1 : triangleIndex );
+						event.userMaterialIdB = b3GetShapeUserMaterialId( shapeB, 0, triangleOnB ? triangleIndex : -1 );
 
 						if ( bodyA->setIndex == b3_awakeSet )
 						{
