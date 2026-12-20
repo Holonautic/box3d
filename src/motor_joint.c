@@ -173,6 +173,15 @@ float b3MotorJoint_GetMaxSpringTorque( b3JointId jointId )
 	return joint->motorJoint.maxSpringTorque;
 }
 
+void b3MotorJoint_ResetImpulse( b3JointId jointId )
+{
+	b3JointSim* joint = b3GetJointSimCheckType( jointId, b3_motorJoint );
+	joint->motorJoint.linearVelocityImpulse = b3Vec3_zero;
+	joint->motorJoint.angularVelocityImpulse = b3Vec3_zero;
+	joint->motorJoint.linearSpringImpulse = b3Vec3_zero;
+	joint->motorJoint.angularSpringImpulse = b3Vec3_zero;
+}
+
 b3Vec3 b3GetMotorJointForce( b3World* world, b3JointSim* base )
 {
 	b3Vec3 force = b3MulSV( world->inv_h, b3Add( base->motorJoint.linearVelocityImpulse, base->motorJoint.linearSpringImpulse ) );
@@ -318,7 +327,7 @@ void b3WarmStartMotorJoint( b3JointSim* base, b3StepContext* context )
 	}
 }
 
-void b3SolveMotorJoint( b3JointSim* base, b3StepContext* context )
+void b3SolveMotorJoint( b3JointSim* base, b3StepContext* context, bool useBias )
 {
 	B3_ASSERT( base->type == b3_motorJoint );
 
@@ -339,20 +348,20 @@ void b3SolveMotorJoint( b3JointSim* base, b3StepContext* context )
 	b3Vec3 vB = stateB->linearVelocity;
 	b3Vec3 wB = stateB->angularVelocity;
 
-	b3Quat quatA = b3MulQuat( stateA->deltaRotation, joint->frameA.q );
-	b3Quat quatB = b3MulQuat( stateB->deltaRotation, joint->frameB.q );
-
-	if ( b3DotQuat( quatA, quatB ) < 0.0f )
+	// angular spring (applied during solve only; dropped during relax so
+	// position bias never fights zero-bias relax contacts or damps momentum)
+	if ( useBias && joint->maxSpringTorque > 0.0f && joint->angularHertz > 0.0f )
 	{
-		// this keeps the rotation angle in the range [-pi, pi]
-		quatB = b3NegateQuat( quatB );
-	}
+		b3Quat quatA = b3MulQuat( stateA->deltaRotation, joint->frameA.q );
+		b3Quat quatB = b3MulQuat( stateB->deltaRotation, joint->frameB.q );
 
-	b3Quat relQ = b3InvMulQuat( quatA, quatB );
+		if ( b3DotQuat( quatA, quatB ) < 0.0f )
+		{
+			// this keeps the rotation angle in the range [-pi, pi]
+			quatB = b3NegateQuat( quatB );
+		}
 
-	// angular spring
-	if ( joint->maxSpringTorque > 0.0f && joint->angularHertz > 0.0f )
-	{
+		b3Quat relQ = b3InvMulQuat( quatA, quatB );
 		b3Quat targetQuat = b3Quat_identity;
 		b3Vec3 deltaRotation = b3DeltaQuatToRotation( relQ, targetQuat );
 		b3Vec3 c = b3Neg( b3RotateVector( quatA, deltaRotation ) );
@@ -399,8 +408,9 @@ void b3SolveMotorJoint( b3JointSim* base, b3StepContext* context )
 	b3Vec3 rA = b3RotateVector( stateA->deltaRotation, joint->frameA.p );
 	b3Vec3 rB = b3RotateVector( stateB->deltaRotation, joint->frameB.p );
 
-	// linear spring
-	if ( joint->maxSpringForce > 0.0f && joint->linearHertz > 0.0f )
+	// linear spring (applied during solve only; dropped during relax so
+	// position bias never fights zero-bias relax contacts or damps momentum)
+	if ( useBias && joint->maxSpringForce > 0.0f && joint->linearHertz > 0.0f )
 	{
 		b3Vec3 dcA = stateA->deltaPosition;
 		b3Vec3 dcB = stateB->deltaPosition;

@@ -399,6 +399,13 @@ B3_API b3MeshData* b3CreatePlatformMesh( b3Vec3 center, float height, float topW
 /// Create a generic mesh.
 B3_API b3MeshData* b3CreateMesh( const b3MeshDef* def, int* degenerateTriangleIndices, int degenerateCapacity );
 
+/// Mark boundary edges on a mesh as flat seam continuations into an adjacent mesh piece.
+/// Each entry of flatEdgeMask corresponds to one triangle; bits 0, 1, 2 mark edges
+/// (0->1), (1->2), (2->0). Zeroes edgeAngles for those boundary edges, refreshes
+/// vertexFlags and vertexRings in place (replacing seam boundary cliffs with outward
+/// continuation tangents), and updates mesh->hash.
+B3_API void b3Mesh_SetFlatSeamEdges( b3MeshData* data, const uint8_t* flatEdgeMask );
+
 /// Destroy a mesh.
 B3_API void b3DestroyMesh( b3MeshData* mesh );
 

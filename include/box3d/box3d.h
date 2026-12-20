@@ -90,10 +90,19 @@ B3_API b3JointEvents b3World_GetJointEvents( b3WorldId worldId );
 B3_API b3TreeStats b3World_OverlapAABB( b3WorldId worldId, b3AABB aabb, b3QueryFilter filter, b3OverlapResultFcn* fcn,
 										void* context );
 
+/// b3World_OverlapAABB restricted to broad-phase trees selected by bodyTypeMask (bit i = 1 << b3BodyType).
+B3_API b3TreeStats b3World_OverlapAABBMasked( b3WorldId worldId, b3AABB aabb, b3QueryFilter filter, uint8_t bodyTypeMask,
+											  b3OverlapResultFcn* fcn, void* context );
+
 /// Overlap test for all shapes that overlap the provided shape proxy. The proxy points are relative
 /// to the world origin, which lets the query stay precise far from the world origin.
 B3_API b3TreeStats b3World_OverlapShape( b3WorldId worldId, b3Pos origin, const b3ShapeProxy* proxy,
 										 b3QueryFilter filter, b3OverlapResultFcn* fcn, void* context );
+
+/// b3World_OverlapShape restricted to broad-phase trees selected by bodyTypeMask (bit i = 1 << b3BodyType).
+B3_API b3TreeStats b3World_OverlapShapeMasked( b3WorldId worldId, b3Pos origin, const b3ShapeProxy* proxy,
+											   b3QueryFilter filter, uint8_t bodyTypeMask, b3OverlapResultFcn* fcn,
+											   void* context );
 
 /// Cast a ray into the world to collect shapes in the path of the ray.
 /// Your callback function controls whether you get the closest point, any point, or n-points.
@@ -109,6 +118,10 @@ B3_API b3TreeStats b3World_OverlapShape( b3WorldId worldId, b3Pos origin, const 
 B3_API b3TreeStats b3World_CastRay( b3WorldId worldId, b3Pos origin, b3Vec3 translation, b3QueryFilter filter,
 									b3CastResultFcn* fcn, void* context );
 
+/// b3World_CastRay restricted to broad-phase trees selected by bodyTypeMask (bit i = 1 << b3BodyType).
+B3_API b3TreeStats b3World_CastRayMasked( b3WorldId worldId, b3Pos origin, b3Vec3 translation, b3QueryFilter filter,
+										  uint8_t bodyTypeMask, b3CastResultFcn* fcn, void* context );
+
 /// Cast a ray into the world to collect the closest hit. This is a convenience function. Ignores
 /// initial overlap. This is less general than b3World_CastRay() and does not allow for custom
 /// filtering. Ignores back-side collision on meshes and height-fields.
@@ -121,6 +134,11 @@ B3_API b3RayResult b3World_CastRayClosest( b3WorldId worldId, b3Pos origin, b3Ve
 ///	@see b3World_CastRay
 B3_API b3TreeStats b3World_CastShape( b3WorldId worldId, b3Pos origin, const b3ShapeProxy* proxy, b3Vec3 translation,
 									  b3QueryFilter filter, b3CastResultFcn* fcn, void* context );
+
+/// b3World_CastShape restricted to broad-phase trees selected by bodyTypeMask (bit i = 1 << b3BodyType).
+B3_API b3TreeStats b3World_CastShapeMasked( b3WorldId worldId, b3Pos origin, const b3ShapeProxy* proxy,
+											b3Vec3 translation, b3QueryFilter filter, uint8_t bodyTypeMask,
+											b3CastResultFcn* fcn, void* context );
 
 /// Overlap test for all shapes that *potentially* overlap the provided AABB. This only considers static bodies,
 /// so it may be invoked concurrently with b3World_Step. This is not thread-safe with creation and destruction
@@ -162,6 +180,12 @@ B3_API float b3World_CastMover( b3WorldId worldId, b3Pos origin, const b3Capsule
 /// relative to the origin. Ignores back-side collision on meshes and height-fields.
 B3_API void b3World_CollideMover( b3WorldId worldId, b3Pos origin, const b3Capsule* mover, b3QueryFilter filter,
 								  b3PlaneResultFcn* fcn, void* context );
+
+/// b3World_CollideMover, leaving out planes whose points would lie wholly below minY over the origin where it can tell
+/// before colliding: a mesh's triangles (on a body that is not turned) whose every corner is below it. Other planes under it
+/// may still come; the caller drops what it does not want, as before.
+B3_API void b3World_CollideMoverAbove( b3WorldId worldId, b3Pos origin, const b3Capsule* mover, float minY,
+									   b3QueryFilter filter, b3PlaneResultFcn* fcn, void* context );
 
 /// Enable/disable sleep. If your application does not need sleeping, you can gain some performance
 /// by disabling sleep completely at the world level.
@@ -1444,6 +1468,9 @@ B3_API void b3MotorJoint_SetMaxSpringTorque( b3JointId jointId, float maxTorque 
 
 /// Get the maximum spring torque in newtons * meters
 B3_API float b3MotorJoint_GetMaxSpringTorque( b3JointId jointId );
+
+/// Reset accumulated linear and angular warm-start impulses on a motor joint to zero.
+B3_API void b3MotorJoint_ResetImpulse( b3JointId jointId );
 
 /**@}*/ // motor_joint
 
