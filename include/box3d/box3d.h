@@ -957,7 +957,7 @@ B3_API b3ShapeId b3CreateBakedCompoundShape( b3BodyId bodyId, b3ShapeDef* def, c
 /// memory is freed only when the last reference is released. Do not mutate `data` directly through
 /// b3VoxelData_SetCells/FillBox while any live shape references it; use b3VoxelShape_SetCells instead.
 /// To share initial geometry across multiple independent mutable shapes, either pass distinct clones
-/// (b3CloneVoxelData) or let b3VoxelShape_SetCells copy-on-write detach when shapeCount > 1.
+/// (b3CloneVoxelData) or let b3VoxelShape_SetCells copy-on-write detach when refCount > 1.
 /// @return the shape id for accessing the shape, or b3_nullShapeId on invalid input
 B3_API b3ShapeId b3CreateVoxelShape( b3BodyId bodyId, const b3ShapeDef* def, b3VoxelData* data );
 

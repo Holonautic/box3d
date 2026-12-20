@@ -607,6 +607,25 @@ b3VoxelData* b3CloneVoxelData( const b3VoxelData* source )
 	return copy;
 }
 
+b3VoxelData* b3ShareVoxelData( b3VoxelData* data )
+{
+	if ( data == NULL )
+	{
+		return NULL;
+	}
+	b3RetainVoxelData( data, false );
+	return data;
+}
+
+bool b3VoxelData_IsShared( const b3VoxelData* data )
+{
+	if ( data == NULL )
+	{
+		return false;
+	}
+	return b3AtomicLoadIntRaw( &data->refCount ) > 1;
+}
+
 static inline void b3VoxMarkDirtyBrick( uint64_t* dirtyBits, int brickIdx, int* dirtyList, int* dirtyCount, int dirtyCap )
 {
 	uint64_t mask = 1ULL << ( brickIdx & 63 );

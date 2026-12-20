@@ -465,6 +465,23 @@ static int TestSetCellsSelectiveWakeAndCOW( void )
 	ENSURE( b3Body_GetPosition( boxNear ).y < 0.95 );
 	ENSURE( !b3Body_IsAwake( boxFar ) );
 
+	// Caller-retained reference via b3ShareVoxelData also triggers COW on SetCells (refCount == 2, shapeCount == 1).
+	b3VoxelData* cached = b3CreateVoxelData( &vdef );
+	b3VoxelData_FillBox( cached, 0, 0, 0, 8, 4, 8, true );
+	ENSURE( !b3VoxelData_IsShared( cached ) );
+	b3VoxelData* sharedHandle = b3ShareVoxelData( cached );
+	ENSURE( sharedHandle == cached && b3VoxelData_IsShared( cached ) );
+	b3BodyId g3 = b3CreateBody( world, &sb );
+	b3ShapeId s3 = b3CreateVoxelShape( g3, &sd, sharedHandle );
+	b3DestroyVoxelData( sharedHandle );
+	int cachedBefore = cached->solidCellCount;
+	b3VoxelEdit single = { 0, 3, 0, 0, 0 };
+	ENSURE( b3VoxelShape_SetCells( s3, &single, 1, false ) );
+	ENSURE( cached->solidCellCount == cachedBefore );
+	ENSURE( b3Shape_GetVoxelData( s3 )->solidCellCount == cachedBefore - 1 );
+	ENSURE( !b3VoxelData_IsShared( cached ) );
+	b3DestroyVoxelData( cached );
+
 	b3DestroyWorld( world );
 	return 0;
 }

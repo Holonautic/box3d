@@ -1777,8 +1777,8 @@ bool b3VoxelShape_SetCells( b3ShapeId shapeId, const b3VoxelEdit* edits, int cou
 
 	world->locked = true;
 
-	// Copy-on-write detach when shared across multiple live shapes.
-	if ( b3AtomicLoadIntRaw( &shape->voxel->shapeCount ) > 1 )
+	// Copy-on-write detach when shared across multiple live shapes or caller handles.
+	if ( b3AtomicLoadIntRaw( &shape->voxel->refCount ) > 1 )
 	{
 		b3VoxelData* copy = b3CloneVoxelData( shape->voxel );
 		if ( copy == NULL )

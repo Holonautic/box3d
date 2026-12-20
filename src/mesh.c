@@ -1960,8 +1960,8 @@ static void b3IdentifyEdges( b3MeshData* mesh, b3Vec3* normals )
 }
 
 // Push the ring entry directions of a vertex to the encoder. Returns the cliff count.
-static int b3BuildVertexRing( const b3MeshData* mesh, const b3Vec3* normals, const uint8_t* seamEdges, const int* fan,
-							  int fanCount, int vertex, int* stamps, b3RingEncoder* encoder )
+static int b3BuildVertexRing( const b3MeshData* mesh, const b3Vec3* normals, const int* fan, int fanCount, int vertex,
+							  int* stamps, b3RingEncoder* encoder )
 {
 	const b3MeshTriangle* triangles = b3GetMeshTriangles( mesh );
 	const b3Vec3* vertices = b3GetMeshVertices( mesh );
@@ -1990,38 +1990,6 @@ static int b3BuildVertexRing( const b3MeshData* mesh, const b3Vec3* normals, con
 			// the Voronoi region. That process can identify edges that don't contribute to the Voronoi region.
 			// That culling could save storage but is skipped for simplicity.
 			b3PushRingEntry( encoder, b3Sub( vertices[other], vertices[vertex] ) );
-		}
-	}
-
-	if ( seamEdges != NULL )
-	{
-		for ( int i = 0; i < fanCount; ++i )
-		{
-			int triangleIndex = fan[i];
-			uint8_t mask = seamEdges[triangleIndex];
-			if ( mask == 0 )
-			{
-				continue;
-			}
-
-			b3MeshTriangle triangle = triangles[triangleIndex];
-			int indices[3] = { triangle.index1, triangle.index2, triangle.index3 };
-			int k = indices[0] == vertex ? 0 : ( indices[1] == vertex ? 1 : 2 );
-			int edgeIndices[2] = { k, k > 0 ? k - 1 : 2 };
-
-			for ( int j = 0; j < 2; ++j )
-			{
-				int e = edgeIndices[j];
-				if ( ( mask & ( 1u << e ) ) == 0 )
-				{
-					continue;
-				}
-
-				b3Vec3 a = vertices[indices[e]];
-				b3Vec3 b = vertices[indices[( e + 1 ) % 3]];
-				b3Vec3 outward = b3Cross( b3Normalize( b3Sub( b, a ) ), normals[triangleIndex] );
-				b3PushRingEntry( encoder, outward );
-			}
 		}
 	}
 
@@ -2155,7 +2123,7 @@ static b3MeshData* b3AppendVertexRings( b3MeshData* mesh, const b3Vec3* normals 
 
 		const int* fan = fans + fanStarts[i];
 		int fanCount = fanStarts[i + 1] - fanStarts[i];
-		cliffCounts[i] = b3BuildVertexRing( mesh, normals, NULL, fan, fanCount, i, stamps, &encoder );
+		cliffCounts[i] = b3BuildVertexRing( mesh, normals, fan, fanCount, i, stamps, &encoder );
 		int entryCount = encoder.count - entryStarts[i];
 		offset += sizeof( b3VertexRing ) + entryCount * sizeof( b3VertexRingEntry );
 	}
@@ -2206,230 +2174,6 @@ static b3MeshData* b3AppendVertexRings( b3MeshData* mesh, const b3Vec3* normals 
 	B3_FREE( fanStarts, int, ( vertexCount + 1 ) );
 
 	return result;
-}
-
-void b3Mesh_SetFlatSeamEdges( b3MeshData* data, const uint8_t* flatEdgeMask )
-{
-	if ( data == NULL || flatEdgeMask == NULL )
-	{
-		return;
-	}
-
-	int8_t* edgeAngles = b3GetMeshEdgeAnglesWrite( data );
-	uint8_t* vertexFlags = b3GetMeshVertexFlagsWrite( data );
-	if ( edgeAngles == NULL || vertexFlags == NULL || data->vertexRingOffset == 0 )
-	{
-		return;
-	}
-
-	int triangleCount = data->triangleCount;
-	int vertexCount = data->vertexCount;
-	if ( triangleCount <= 0 || vertexCount <= 0 )
-	{
-		return;
-	}
-
-	uint8_t* seamEdges = B3_ALLOC( uint8_t, triangleCount );
-	memset( seamEdges, 0, (size_t)triangleCount );
-	bool changed = false;
-
-	for ( int i = 0; i < triangleCount; ++i )
-	{
-		uint8_t mask = flatEdgeMask[i];
-		for ( int k = 0; k < 3; ++k )
-		{
-			if ( ( mask & ( 1u << k ) ) != 0 && edgeAngles[3 * i + k] == B3_BOUNDARY_EDGE_ANGLE )
-			{
-				edgeAngles[3 * i + k] = 0;
-				seamEdges[i] |= (uint8_t)( 1u << k );
-				changed = true;
-			}
-		}
-	}
-
-	if ( changed == false )
-	{
-		B3_FREE( seamEdges, uint8_t, triangleCount );
-		return;
-	}
-
-	const b3MeshTriangle* triangles = b3GetMeshTriangles( data );
-	const b3Vec3* vertices = b3GetMeshVertices( data );
-
-	for ( int i = 0; i < vertexCount; ++i )
-	{
-		vertexFlags[i] = b3_flatVertex;
-	}
-
-	for ( int i = 0; i < triangleCount; ++i )
-	{
-		int indices[3] = { triangles[i].index1, triangles[i].index2, triangles[i].index3 };
-		for ( int k = 0; k < 3; ++k )
-		{
-			int8_t angle = edgeAngles[3 * i + k];
-			int a = indices[k];
-			int b = indices[k < 2 ? k + 1 : 0];
-
-			if ( angle != 0 )
-			{
-				vertexFlags[a] = (uint8_t)( vertexFlags[a] & ~b3_flatVertex );
-				vertexFlags[b] = (uint8_t)( vertexFlags[b] & ~b3_flatVertex );
-			}
-
-			if ( angle < 0 && angle != B3_BOUNDARY_EDGE_ANGLE )
-			{
-				vertexFlags[a] |= b3_concaveVertex;
-				vertexFlags[b] |= b3_concaveVertex;
-			}
-		}
-	}
-
-	b3Vec3* normals = B3_ALLOC( b3Vec3, triangleCount );
-	for ( int i = 0; i < triangleCount; ++i )
-	{
-		b3MeshTriangle tri = triangles[i];
-		b3Vec3 e1 = b3Sub( vertices[tri.index2], vertices[tri.index1] );
-		b3Vec3 e2 = b3Sub( vertices[tri.index3], vertices[tri.index1] );
-		normals[i] = b3Normalize( b3Cross( e1, e2 ) );
-	}
-
-	int* fanStarts = B3_ALLOC( int, ( vertexCount + 1 ) );
-	int* fans = B3_ALLOC( int, ( 3 * triangleCount ) );
-	int* cursors = B3_ALLOC( int, vertexCount );
-	int* stamps = B3_ALLOC( int, vertexCount );
-	int* ringStarts = B3_ALLOC( int, ( vertexCount + 1 ) );
-
-	memset( fanStarts, 0, (size_t)( vertexCount + 1 ) * sizeof( int ) );
-	for ( int i = 0; i < triangleCount; ++i )
-	{
-		fanStarts[triangles[i].index1 + 1] += 1;
-		fanStarts[triangles[i].index2 + 1] += 1;
-		fanStarts[triangles[i].index3 + 1] += 1;
-	}
-	for ( int i = 0; i < vertexCount; ++i )
-	{
-		fanStarts[i + 1] += fanStarts[i];
-	}
-	memcpy( cursors, fanStarts, (size_t)vertexCount * sizeof( int ) );
-	for ( int i = 0; i < triangleCount; ++i )
-	{
-		fans[cursors[triangles[i].index1]++] = i;
-		fans[cursors[triangles[i].index2]++] = i;
-		fans[cursors[triangles[i].index3]++] = i;
-	}
-	for ( int i = 0; i < vertexCount; ++i )
-	{
-		stamps[i] = B3_NULL_INDEX;
-	}
-
-	int* dataRingStarts = (int*)( (uint8_t*)data + data->vertexRingOffset );
-	int oldEnd = dataRingStarts[vertexCount];
-	size_t startsOffset = (size_t)data->vertexRingOffset;
-	size_t ringOffset = startsOffset + b3AlignUp8( (size_t)( vertexCount + 1 ) * sizeof( int ) );
-
-	int entryBound = 0;
-	for ( int i = 0; i < vertexCount; ++i )
-	{
-		if ( ( vertexFlags[i] & b3_flatVertex ) == 0 )
-		{
-			entryBound += 2 * ( fanStarts[i + 1] - fanStarts[i] );
-		}
-	}
-	for ( int i = 0; i < 3 * triangleCount; ++i )
-	{
-		if ( edgeAngles[i] == B3_BOUNDARY_EDGE_ANGLE )
-		{
-			entryBound += 2;
-		}
-	}
-	for ( int i = 0; i < triangleCount; ++i )
-	{
-		for ( int k = 0; k < 3; ++k )
-		{
-			if ( ( seamEdges[i] & ( 1u << k ) ) != 0 )
-			{
-				entryBound += 2;
-			}
-		}
-	}
-
-	b3RingEncoder encoder = { 0 };
-	encoder.capacity = ( entryBound + 3 ) & ~3;
-	if ( encoder.capacity > 0 )
-	{
-		encoder.x = B3_ALLOC( float, encoder.capacity );
-		encoder.y = B3_ALLOC( float, encoder.capacity );
-		encoder.z = B3_ALLOC( float, encoder.capacity );
-		encoder.entries = B3_ALLOC( b3VertexRingEntry, encoder.capacity );
-	}
-
-	int* entryStarts = B3_ALLOC( int, ( vertexCount + 1 ) );
-	int* cliffCounts = B3_ALLOC( int, vertexCount );
-
-	size_t offset = ringOffset;
-	for ( int i = 0; i < vertexCount; ++i )
-	{
-		ringStarts[i] = (int)offset;
-		entryStarts[i] = encoder.count;
-		cliffCounts[i] = 0;
-		if ( vertexFlags[i] & b3_flatVertex )
-		{
-			continue;
-		}
-
-		const int* fan = fans + fanStarts[i];
-		int fanCount = fanStarts[i + 1] - fanStarts[i];
-		cliffCounts[i] = b3BuildVertexRing( data, normals, seamEdges, fan, fanCount, i, stamps, &encoder );
-		int entryCount = encoder.count - entryStarts[i];
-		offset += sizeof( b3VertexRing ) + (size_t)entryCount * sizeof( b3VertexRingEntry );
-	}
-	ringStarts[vertexCount] = (int)offset;
-	entryStarts[vertexCount] = encoder.count;
-	B3_ASSERT( (int)offset <= oldEnd );
-
-	if ( encoder.count > 0 )
-	{
-		b3EncodeRingEntries( &encoder );
-	}
-
-	memcpy( dataRingStarts, ringStarts, (size_t)( vertexCount + 1 ) * sizeof( int ) );
-	for ( int i = 0; i < vertexCount; ++i )
-	{
-		if ( ringStarts[i + 1] == ringStarts[i] )
-		{
-			continue;
-		}
-		b3VertexRing* ring = (b3VertexRing*)( (uint8_t*)data + ringStarts[i] );
-		B3_ASSERT( cliffCounts[i] <= UINT16_MAX );
-		ring->cliffCount = (uint16_t)cliffCounts[i];
-
-		int entryCount = entryStarts[i + 1] - entryStarts[i];
-		memcpy( ring + 1, encoder.entries + entryStarts[i], (size_t)entryCount * sizeof( b3VertexRingEntry ) );
-	}
-	if ( (int)offset < oldEnd )
-	{
-		memset( (uint8_t*)data + offset, 0, (size_t)( oldEnd - (int)offset ) );
-	}
-
-	B3_FREE( cliffCounts, int, vertexCount );
-	B3_FREE( entryStarts, int, ( vertexCount + 1 ) );
-	if ( encoder.capacity > 0 )
-	{
-		B3_FREE( encoder.entries, b3VertexRingEntry, encoder.capacity );
-		B3_FREE( encoder.z, float, encoder.capacity );
-		B3_FREE( encoder.y, float, encoder.capacity );
-		B3_FREE( encoder.x, float, encoder.capacity );
-	}
-	B3_FREE( ringStarts, int, ( vertexCount + 1 ) );
-	B3_FREE( stamps, int, vertexCount );
-	B3_FREE( cursors, int, vertexCount );
-	B3_FREE( fans, int, ( 3 * triangleCount ) );
-	B3_FREE( fanStarts, int, ( vertexCount + 1 ) );
-	B3_FREE( normals, b3Vec3, triangleCount );
-	B3_FREE( seamEdges, uint8_t, triangleCount );
-
-	data->hash = 0;
-	data->hash = b3Hash64NonZero( (uint8_t*)data, data->byteCount );
 }
 
 b3MeshData* b3CreateGridMesh( int xCount, int zCount, float cellWidth, int materialCount, bool identifyEdges )

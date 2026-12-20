@@ -203,7 +203,7 @@ typedef struct MeshChunk
 	int pieceCount;
 } MeshChunk;
 
-// Greedy-mesh one 16^3 sub-piece with #212 flat seam edge marking.
+// Greedy-mesh one 16^3 sub-piece.
 static b3MeshData* CookPiece16( const DenseChunk* c, int px, int py, int pz )
 {
 	int ox = px * PIECE_DIM;
@@ -214,7 +214,6 @@ static b3MeshData* CookPiece16( const DenseChunk* c, int px, int py, int pz )
 	int maxTris = 16 * 16 * 8 * 2;
 	b3Vec3* verts = (b3Vec3*)malloc( (size_t)maxVerts * sizeof( b3Vec3 ) );
 	int* tris = (int*)malloc( (size_t)maxTris * 3 * sizeof( int ) );
-	uint8_t* flatEdges = (uint8_t*)calloc( (size_t)maxTris, 1 );
 	int vCount = 0;
 	int tCount = 0;
 
@@ -312,12 +311,6 @@ static b3MeshData* CookPiece16( const DenseChunk* c, int px, int py, int pz )
 						tris[( tCount + 1 ) * 3 + 1] = vi + 2;
 						tris[( tCount + 1 ) * 3 + 2] = vi + 3;
 					}
-					// Mark piece-border flat seam edges so #212 suppresses piece boundary cliffs.
-					if ( u == 0 || uEnd == PIECE_DIM || v == 0 || vEnd == PIECE_DIM )
-					{
-						flatEdges[tCount] = 0x7u;
-						flatEdges[tCount + 1] = 0x7u;
-					}
 					tCount += 2;
 				}
 			}
@@ -337,15 +330,10 @@ static b3MeshData* CookPiece16( const DenseChunk* c, int px, int py, int pz )
 		def.identifyEdges = true;
 		def.useMedianSplit = true;
 		mesh = b3CreateMesh( &def, NULL, 0 );
-		if ( mesh != NULL )
-		{
-			b3Mesh_SetFlatSeamEdges( mesh, flatEdges );
-		}
 	}
 
 	free( verts );
 	free( tris );
-	free( flatEdges );
 	return mesh;
 }
 

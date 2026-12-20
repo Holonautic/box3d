@@ -399,14 +399,6 @@ B3_API b3MeshData* b3CreatePlatformMesh( b3Vec3 center, float height, float topW
 /// Create a generic mesh.
 B3_API b3MeshData* b3CreateMesh( const b3MeshDef* def, int* degenerateTriangleIndices, int degenerateCapacity );
 
-/// Mark boundary edges on a mesh as flat seam continuations into an adjacent mesh piece.
-/// Each entry of flatEdgeMask corresponds to one triangle; bits 0, 1, 2 mark edges
-/// (0->1), (1->2), (2->0). Zeroes edgeAngles for those boundary edges, refreshes
-/// vertexFlags and vertexRings in place (replacing seam boundary cliffs with outward
-/// continuation tangents), and updates mesh->hash.
-/// Call at most once per cooked mesh immediately after creation (before adding to a shape).
-B3_API void b3Mesh_SetFlatSeamEdges( b3MeshData* data, const uint8_t* flatEdgeMask );
-
 /// Destroy a mesh.
 B3_API void b3DestroyMesh( b3MeshData* mesh );
 
@@ -529,6 +521,13 @@ B3_API void b3DestroyVoxelData( b3VoxelData* data );
 
 /// Deep-clone a voxel grid. Returned handle owns one independent reference (refCount = 1).
 B3_API b3VoxelData* b3CloneVoxelData( const b3VoxelData* source );
+
+/// Retain an additional caller reference to a voxel grid without copying (increments refCount).
+/// Release the returned handle with b3DestroyVoxelData. Safe to pass NULL.
+B3_API b3VoxelData* b3ShareVoxelData( b3VoxelData* data );
+
+/// Return true if more than one handle or attached shape currently references this voxel grid.
+B3_API bool b3VoxelData_IsShared( const b3VoxelData* data );
 
 /// Apply cell edits (including 1-cell halo coordinates in [-1..=cellCount]) to a voxel grid.
 /// Not safe concurrently with readers or other writers on the same b3VoxelData instance.
