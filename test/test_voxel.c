@@ -1073,7 +1073,134 @@ static int TestAuditRegressions( void )
 		b3CastOutput edgeOut = b3ShapeCastVoxel( v, &sweepEdge );
 		ENSURE( edgeOut.hit && edgeOut.normal.x < -0.1f && edgeOut.normal.z < -0.1f );
 
+		// canEncroach = true within linear slop still reports exact contact fraction and outward normal.
+		b3Vec3 cLo = { 0.50f, 0.104f, 0.60f };
+		b3Vec3 cHi = { 0.70f, 0.304f, 0.80f };
+		b3Vec3 encPts[8] = {
+			{ cLo.x, cLo.y, cLo.z }, { cHi.x, cLo.y, cLo.z }, { cLo.x, cHi.y, cLo.z }, { cHi.x, cHi.y, cLo.z },
+			{ cLo.x, cLo.y, cHi.z }, { cHi.x, cLo.y, cHi.z }, { cLo.x, cHi.y, cHi.z }, { cHi.x, cHi.y, cHi.z },
+		};
+		b3ShapeCastInput encCast = { { encPts, 8, 0.0f }, { 0.5f, -0.005f, 0.0f }, 1.0f, true };
+		b3CastOutput encOut = b3ShapeCastVoxel( v, &encCast );
+		ENSURE( encOut.hit && encOut.fraction > 0.0f && encOut.normal.y > 0.9f );
+
 		b3DestroyVoxelData( v );
+	}
+
+	// [ELONGATED-CORNERS] Leaning planks, horizontal spear, thin-roof tool, and dynamic 8x1x1 voxel bar
+	// must keep valid contact manifolds on thick/thin corners (never culled to 0).
+	{
+		b3VoxelDef cliffDef = b3DefaultVoxelDef();
+		cliffDef.cellSize = 0.1f; cliffDef.cellCountX = 24; cliffDef.cellCountY = 24; cliffDef.cellCountZ = 24;
+		b3VoxelData* cliff = b3CreateVoxelData( &cliffDef );
+		b3VoxelData_FillBox( cliff, 0, 0, 0, 10, 10, 24, true );
+
+		b3BoxHull plank = b3MakeBoxHull( 0.40f, 0.03f, 0.05f );
+		b3Shape plankShape = { 0 };
+		plankShape.type = b3_hullShape;
+		plankShape.hull = &plank.base;
+		b3Manifold m[B3_MAX_MANIFOLDS];
+
+		for ( int deg = 30; deg <= 40; deg += 10 )
+		{
+			// Sloping down from the top cliff corner (1.0, 1.0), penetrating 5 mm into the corner
+			// with hull center strictly below signedBack (0.90).
+			float rad = -(float)deg * ( 3.14159265f / 180.0f );
+			float c = cosf( rad ), s = sinf( rad );
+			float along = 0.28f, perp = 0.025f;
+			b3Transform xf = { { 1.0f + along * c - perp * s, 1.0f + along * s + perp * c, 1.2f },
+							   b3MakeQuatFromAxisAngle( (b3Vec3){ 0.0f, 0.0f, 1.0f }, rad ) };
+			ENSURE( xf.p.y < 0.90f );
+			int mc = b3CollideVoxelAndShape( m, B3_MAX_MANIFOLDS, cliff, &plankShape, xf, true );
+			ENSURE( mc >= 1 );
+		}
+
+		// Horizontal 80 cm spear hitting thick rock corner (+X / -Z).
+		b3VoxelData* rock = b3CreateVoxelData( &cliffDef );
+		b3VoxelData_FillBox( rock, 0, 0, 8, 10, 16, 24, true );
+		b3BoxHull spear = b3MakeBoxHull( 0.40f, 0.02f, 0.02f );
+		b3Shape spearShape = { 0 };
+		spearShape.type = b3_hullShape;
+		spearShape.hull = &spear.base;
+		b3Transform spearXf = { { 1.37f, 0.8f, 0.785f }, b3Quat_identity };
+		int smc = b3CollideVoxelAndShape( m, B3_MAX_MANIFOLDS, rock, &spearShape, spearXf, true );
+		ENSURE( smc >= 1 );
+		b3DestroyVoxelData( rock );
+
+		// 40 cm tool leaning 30 deg onto a 1-cell thin roof edge (1.0, 1.1) with center at y = 1.02 (< signedMid 1.05).
+		b3VoxelData* roof = b3CreateVoxelData( &cliffDef );
+		b3VoxelData_FillBox( roof, 0, 10, 0, 10, 11, 24, true );
+		b3BoxHull tool = b3MakeBoxHull( 0.20f, 0.02f, 0.03f );
+		b3Shape toolShape = { 0 };
+		toolShape.type = b3_hullShape;
+		toolShape.hull = &tool.base;
+		b3Transform toolXf = { { 1.15f, 1.02f, 1.2f }, b3MakeQuatFromAxisAngle( (b3Vec3){ 0.0f, 0.0f, 1.0f }, -0.52359878f ) };
+		int tmc = b3CollideVoxelAndShape( m, B3_MAX_MANIFOLDS, roof, &toolShape, toolXf, true );
+		ENSURE( tmc >= 1 );
+		b3DestroyVoxelData( roof );
+
+		// Dynamic 8x1x1 voxel bar leaning 30 deg onto the thick cliff corner (center below 0.90).
+		{
+			b3WorldDef wdef = b3DefaultWorldDef();
+			b3WorldId w = b3CreateWorld( &wdef );
+			b3BodyDef sb = b3DefaultBodyDef();
+			b3ShapeDef sd = b3DefaultShapeDef();
+			b3CreateVoxelShape( b3CreateBody( w, &sb ), &sd, cliff );
+
+			b3VoxelDef barDef = b3DefaultVoxelDef();
+			barDef.cellSize = 0.1f; barDef.cellCountX = 8; barDef.cellCountY = 1; barDef.cellCountZ = 1;
+			barDef.origin = (b3Vec3){ -0.4f, -0.05f, -0.05f };
+			b3VoxelData* bar = b3CreateVoxelData( &barDef );
+			b3VoxelData_FillBox( bar, 0, 0, 0, 8, 1, 1, true );
+			b3BodyDef db = b3DefaultBodyDef();
+			db.type = b3_dynamicBody;
+			db.position = (b3Pos){ 1.32, 0.85, 1.2 };
+			db.rotation = b3MakeQuatFromAxisAngle( (b3Vec3){ 0.0f, 0.0f, 1.0f }, -0.52359878f );
+			b3ShapeDef dsd = b3DefaultShapeDef(); dsd.density = 1.0f;
+			b3BodyId bb = b3CreateBody( w, &db );
+			b3CreateVoxelShape( bb, &dsd, bar );
+			b3DestroyVoxelData( bar );
+			b3World_Step( w, 1.0f / 72.0f, 4 );
+			b3ContactData cd[8];
+			int cc = b3Body_GetContactData( bb, cd, 8 );
+			int totalManifolds = 0;
+			for ( int i = 0; i < cc; ++i ) totalManifolds += cd[i].manifoldCount;
+			ENSURE( cc >= 1 && totalManifolds >= 1 );
+			b3DestroyWorld( w );
+		}
+		b3DestroyVoxelData( cliff );
+	}
+
+	// [FULL-HALO-BRICK] Buried 64^3 chunk with BRICK_FULL halo keeps 0 mixed bricks, 0 exposed faces,
+	// and a stacked chunk penetrating 5.5 cm into y=0 pushes upward (+Y), never sucking downward.
+	{
+		b3VoxelDef vdef = b3DefaultVoxelDef();
+		vdef.cellSize = 0.1f; vdef.cellCountX = 64; vdef.cellCountY = 64; vdef.cellCountZ = 64;
+		vdef.initialBrickCapacity = 1;
+		b3VoxelData* buried = b3CreateVoxelData( &vdef );
+		b3VoxelData_FillBox( buried, -1, -1, -1, 65, 65, 65, true );
+		ENSURE( buried->solidCellCount == 64 * 64 * 64 );
+		ENSURE( buried->brickPoolCount == 2 );
+		ENSURE( buried->brickPoolCapacity <= 3 );
+		ENSURE( b3VoxelData_GetExposedFaces( buried, 0, 0, 0 ) == 0u );
+		ENSURE( b3VoxelData_GetExposedFaces( buried, 63, 63, 63 ) == 0u );
+		for ( int w = 0; w < buried->maskWordCount; ++w ) ENSURE( buried->surfaceBricks[w] == 0ULL );
+		b3DestroyVoxelData( buried );
+
+		b3VoxelData* top = b3CreateVoxelData( &vdef );
+		b3VoxelData_FillBox( top, 0, 0, 0, 64, 1, 64, true );
+		b3VoxelData_FillBox( top, 0, -1, 0, 64, 0, 64, true );
+		ENSURE( top->brickPoolCount == 2 + 64 ); // only interior y=0 mixed bricks; y=-1 halo uses BRICK_FULL
+		b3BoxHull box = b3MakeBoxHull( 0.05f, 0.05f, 0.05f );
+		b3Shape boxShape = { 0 };
+		boxShape.type = b3_hullShape;
+		boxShape.hull = &box.base;
+		b3Manifold m[B3_MAX_MANIFOLDS];
+		b3Transform penXf = { { 1.0f, 0.095f, 1.0f }, b3Quat_identity }; // 5.5 cm into y=0 top (0.10)
+		int mc = b3CollideVoxelAndShape( m, B3_MAX_MANIFOLDS, top, &boxShape, penXf, true );
+		ENSURE( mc >= 1 );
+		for ( int i = 0; i < mc; ++i ) ENSURE( m[i].normal.y > 0.5f );
+		b3DestroyVoxelData( top );
 	}
 
 	return 0;

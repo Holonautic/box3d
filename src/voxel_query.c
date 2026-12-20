@@ -759,8 +759,8 @@ bool b3OverlapVoxel( const b3VoxelData* data, b3Transform shapeTransform, const 
 	return false;
 }
 
-static bool b3VoxCastProxyAtBox( const b3ShapeProxy* proxy, b3Vec3 translation, float maxFraction, b3AABB box,
-								 b3CastOutput* out )
+static bool b3VoxCastProxyAtBox( const b3ShapeProxy* proxy, b3Vec3 translation, float maxFraction, bool canEncroach,
+								 b3AABB box, b3CastOutput* out )
 {
 	if ( proxy->count == 1 )
 	{
@@ -802,7 +802,7 @@ static bool b3VoxCastProxyAtBox( const b3ShapeProxy* proxy, b3Vec3 translation, 
 	pair.transform = b3Transform_identity;
 	pair.translationB = translation;
 	pair.maxFraction = maxFraction;
-	pair.canEncroach = false;
+	pair.canEncroach = canEncroach;
 	b3CastOutput cast = b3ShapeCast( &pair );
 	if ( cast.hit && cast.fraction < maxFraction )
 	{
@@ -812,9 +812,9 @@ static bool b3VoxCastProxyAtBox( const b3ShapeProxy* proxy, b3Vec3 translation, 
 	return false;
 }
 
-static bool b3VoxCastProxyAtFaceRect( const b3ShapeProxy* proxy, b3Vec3 translation, float maxFraction, int wAxis,
-									  int uAxis, int vAxis, float wPlane, float uMin, float uMax, float vMin,
-									  float vMax, b3CastOutput* out )
+static bool b3VoxCastProxyAtFaceRect( const b3ShapeProxy* proxy, b3Vec3 translation, float maxFraction,
+									  bool canEncroach, int wAxis, int uAxis, int vAxis, float wPlane, float uMin,
+									  float uMax, float vMin, float vMax, b3CastOutput* out )
 {
 	if ( proxy->count == 1 )
 	{
@@ -828,7 +828,7 @@ static bool b3VoxCastProxyAtFaceRect( const b3ShapeProxy* proxy, b3Vec3 translat
 		if ( vAxis == 0 ) { rect.lowerBound.x = vMin; rect.upperBound.x = vMax; }
 		else if ( vAxis == 1 ) { rect.lowerBound.y = vMin; rect.upperBound.y = vMax; }
 		else { rect.lowerBound.z = vMin; rect.upperBound.z = vMax; }
-		return b3VoxCastProxyAtBox( proxy, translation, maxFraction, rect, out );
+		return b3VoxCastProxyAtBox( proxy, translation, maxFraction, canEncroach, rect, out );
 	}
 
 	b3Vec3 corners[4] = { b3Vec3_zero, b3Vec3_zero, b3Vec3_zero, b3Vec3_zero };
@@ -852,7 +852,7 @@ static bool b3VoxCastProxyAtFaceRect( const b3ShapeProxy* proxy, b3Vec3 translat
 	pair.transform = b3Transform_identity;
 	pair.translationB = translation;
 	pair.maxFraction = maxFraction;
-	pair.canEncroach = false;
+	pair.canEncroach = canEncroach;
 	b3CastOutput cast = b3ShapeCast( &pair );
 	if ( cast.hit && cast.fraction < maxFraction )
 	{
@@ -963,7 +963,7 @@ b3CastOutput b3ShapeCastVoxel( const b3VoxelData* data, const b3ShapeCastInput* 
 							  data->origin.z + (float)b3MinInt( oz + 8, data->cellCountZ ) * h },
 						};
 						b3CastOutput cand = { 0 };
-						if ( b3VoxCastProxyAtBox( &input->proxy, input->translation, maxFraction, brickBox, &cand ) )
+						if ( b3VoxCastProxyAtBox( &input->proxy, input->translation, maxFraction, input->canEncroach, brickBox, &cand ) )
 						{
 							maxFraction = cand.fraction;
 							best = cand;
@@ -1100,8 +1100,9 @@ b3CastOutput b3ShapeCastVoxel( const b3VoxelData* data, const b3ShapeCastInput* 
 							}
 
 							b3CastOutput cand = { 0 };
-							if ( b3VoxCastProxyAtFaceRect( &input->proxy, input->translation, maxFraction, wAxis, uAxis,
-														   vAxis, wPlane, uMin, uMax, vMin, vMax, &cand ) )
+							if ( b3VoxCastProxyAtFaceRect( &input->proxy, input->translation, maxFraction,
+														   input->canEncroach, wAxis, uAxis, vAxis, wPlane, uMin, uMax,
+														   vMin, vMax, &cand ) )
 							{
 								if ( cand.fraction > 0.0f &&
 									 b3Dot( cand.normal, b3_voxelFaceNormals[d] ) <= 1.0e-3f )

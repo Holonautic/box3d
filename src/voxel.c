@@ -104,6 +104,49 @@ static inline bool b3VoxIsBrickFull( const b3VoxelBrick* b )
 	return a == ~0ULL;
 }
 
+static inline void b3VoxHaloValidRange( int cellCount, int bCount, int b, int* v0, int* v1 )
+{
+	if ( b < 0 )
+	{
+		*v0 = 7;
+		*v1 = 8;
+	}
+	else if ( b >= bCount )
+	{
+		*v0 = 0;
+		*v1 = 1;
+	}
+	else
+	{
+		*v0 = 0;
+		*v1 = b3MinInt( 8, cellCount - b * 8 );
+	}
+}
+
+static inline bool b3VoxHaloMatches( const b3VoxelData* data, int bx, int by, int bz, const b3VoxelBrick* b,
+									 bool expectFull )
+{
+	int vx0, vx1, vy0, vy1, vz0, vz1;
+	b3VoxHaloValidRange( data->cellCountX, data->brickCountX, bx, &vx0, &vx1 );
+	b3VoxHaloValidRange( data->cellCountY, data->brickCountY, by, &vy0, &vy1 );
+	b3VoxHaloValidRange( data->cellCountZ, data->brickCountZ, bz, &vz0, &vz1 );
+	uint64_t xMask = ( vx1 - vx0 == 8 ) ? 0xFFULL : ( ( ( 1ULL << ( vx1 - vx0 ) ) - 1ULL ) << vx0 );
+	uint64_t sliceMask = 0ULL;
+	for ( int ly = vy0; ly < vy1; ++ly )
+	{
+		sliceMask |= xMask << ( ly << 3 );
+	}
+	uint64_t want = expectFull ? sliceMask : 0ULL;
+	for ( int lz = vz0; lz < vz1; ++lz )
+	{
+		if ( ( b->words[lz] & sliceMask ) != want )
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
 static inline void b3VoxFreePoolBrick( b3VoxelData* data, uint16_t idx )
 {
 	B3_ASSERT( idx >= 2u && (int)idx < data->brickPoolCount );
@@ -663,7 +706,8 @@ void b3VoxelData_SetCells( b3VoxelData* data, const b3VoxelEdit* edits, int coun
 			if ( solid )
 			{
 				b->words[lz] |= bit;
-				if ( b3VoxIsBrickFull( b ) )
+				bool allFull = interior ? b3VoxIsBrickFull( b ) : b3VoxHaloMatches( data, bx, by, bz, b, true );
+				if ( allFull )
 				{
 					b3VoxFreePoolBrick( data, bIdx );
 					data->directory[dIdx] = B3_VOXEL_BRICK_FULL;
@@ -672,7 +716,8 @@ void b3VoxelData_SetCells( b3VoxelData* data, const b3VoxelEdit* edits, int coun
 			else
 			{
 				b->words[lz] &= ~bit;
-				if ( b3VoxIsBrickEmpty( b ) )
+				bool allEmpty = interior ? b3VoxIsBrickEmpty( b ) : b3VoxHaloMatches( data, bx, by, bz, b, false );
+				if ( allEmpty )
 				{
 					b3VoxFreePoolBrick( data, bIdx );
 					data->directory[dIdx] = B3_VOXEL_BRICK_EMPTY;
@@ -843,7 +888,17 @@ void b3VoxelData_FillBox( b3VoxelData* data, int x0, int y0, int z0, int x1, int
 				bool fullBrickInterior = isInteriorBrick && ( ox + 8 <= data->cellCountX ) &&
 										 ( oy + 8 <= data->cellCountY ) && ( oz + 8 <= data->cellCountZ );
 
-				if ( fullX && fullY && fullZ )
+				bool coverFull = fullX && fullY && fullZ;
+				if ( !coverFull && !isInteriorBrick )
+				{
+					int vx0, vx1, vy0, vy1, vz0, vz1;
+					b3VoxHaloValidRange( data->cellCountX, data->brickCountX, bx, &vx0, &vx1 );
+					b3VoxHaloValidRange( data->cellCountY, data->brickCountY, by, &vy0, &vy1 );
+					b3VoxHaloValidRange( data->cellCountZ, data->brickCountZ, bz, &vz0, &vz1 );
+					coverFull = ( lx0 <= vx0 && lx1 >= vx1 && ly0 <= vy0 && ly1 >= vy1 && lz0 <= vz0 && lz1 >= vz1 );
+				}
+
+				if ( coverFull )
 				{
 					uint16_t target = solid ? B3_VOXEL_BRICK_FULL : B3_VOXEL_BRICK_EMPTY;
 					if ( bIdx == target )
@@ -989,12 +1044,14 @@ void b3VoxelData_FillBox( b3VoxelData* data, int x0, int y0, int z0, int x1, int
 					}
 				}
 
-				if ( b3VoxIsBrickEmpty( b ) )
+				bool allEmpty = isInteriorBrick ? b3VoxIsBrickEmpty( b ) : b3VoxHaloMatches( data, bx, by, bz, b, false );
+				bool allFull = !allEmpty && ( isInteriorBrick ? b3VoxIsBrickFull( b ) : b3VoxHaloMatches( data, bx, by, bz, b, true ) );
+				if ( allEmpty )
 				{
 					b3VoxFreePoolBrick( data, bIdx );
 					data->directory[dIdx] = B3_VOXEL_BRICK_EMPTY;
 				}
-				else if ( b3VoxIsBrickFull( b ) )
+				else if ( allFull )
 				{
 					b3VoxFreePoolBrick( data, bIdx );
 					data->directory[dIdx] = B3_VOXEL_BRICK_FULL;

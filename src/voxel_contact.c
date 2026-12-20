@@ -739,43 +739,35 @@ static void b3CollideHullAndRect( b3VoxelCandList* out, const b3VoxelData* data,
 								   : -b3VoxVecAxis( hullAABBInA.lowerBound, wAxis );
 	float signedPlane = (float)wSign * wPlane;
 	float signedBack = (float)wSign * wBack;
-	float signedMid = signedPlane - 0.5f * h;
-	float hullCenterW = (float)wSign * b3VoxVecAxis( hullCenterInA, wAxis );
 	float faceSep = hullMinW - signedPlane;
 	if ( faceSep > specDist || hullMaxW < signedBack - specDist )
 	{
 		return;
 	}
-	if ( !hullCenterSolid && hullCenterW < signedBack )
+	if ( !hullCenterSolid && hullMaxW < signedPlane )
 	{
 		return;
 	}
+	B3_UNUSED( hullCenterInA );
 
 	float origU = b3VoxVecAxis( data->origin, uAxis );
 	float origV = b3VoxVecAxis( data->origin, vAxis );
 	int hu0 = 0, hu1 = 0, hv0 = 0, hv1 = 0;
-	bool needRange = ( hullCenterW < signedMid );
+	bool haveRange = false;
 	float edgeMargin = specDist + b3MaxFloat( 0.0f, -faceSep );
 	uint8_t checkMask = 0u;
 	if ( b3VoxVecAxis( hullAABBInA.lowerBound, uAxis ) < uMin + edgeMargin ) checkMask |= B3_RECT_EDGE_NEG_U;
 	if ( b3VoxVecAxis( hullAABBInA.upperBound, uAxis ) > uMax - edgeMargin ) checkMask |= B3_RECT_EDGE_POS_U;
 	if ( b3VoxVecAxis( hullAABBInA.lowerBound, vAxis ) < vMin + edgeMargin ) checkMask |= B3_RECT_EDGE_NEG_V;
 	if ( b3VoxVecAxis( hullAABBInA.upperBound, vAxis ) > vMax - edgeMargin ) checkMask |= B3_RECT_EDGE_POS_V;
-	if ( needRange || checkMask != 0u )
+	uint8_t edgeMaskPacked = 0u;
+	if ( checkMask != 0u )
 	{
 		hu0 = b3ClampInt( (int)floorf( ( b3VoxVecAxis( hullAABBInA.lowerBound, uAxis ) - specDist - origU ) * invH ), u0, u1 - 1 );
 		hu1 = b3ClampInt( (int)floorf( ( b3VoxVecAxis( hullAABBInA.upperBound, uAxis ) + specDist - origU ) * invH ) + 1, u0 + 1, u1 );
 		hv0 = b3ClampInt( (int)floorf( ( b3VoxVecAxis( hullAABBInA.lowerBound, vAxis ) - specDist - origV ) * invH ), v0, v1 - 1 );
 		hv1 = b3ClampInt( (int)floorf( ( b3VoxVecAxis( hullAABBInA.upperBound, vAxis ) + specDist - origV ) * invH ) + 1, v0 + 1, v1 );
-	}
-	if ( hullCenterW < signedMid &&
-		 b3VoxRectOppositeExposed( data, wAxis, wSign, uAxis, vAxis, w, hu0, hu1, hv0, hv1 ) )
-	{
-		return;
-	}
-	uint8_t edgeMaskPacked = 0u;
-	if ( checkMask != 0u )
-	{
+		haveRange = true;
 		edgeMaskPacked = b3VoxComputeRectConvexEdges( data, wAxis, wSign, uAxis, vAxis, w, u0, u1, v0, v1, hu0, hu1, hv0, hv1, checkMask );
 	}
 	uint8_t convexEdgeMask = edgeMaskPacked & 0x0Fu;
@@ -989,6 +981,26 @@ static void b3CollideHullAndRect( b3VoxelCandList* out, const b3VoxelData* data,
 					yieldToOtherFace = ( absNw < 1.0e-3f ) || ( absNo > absNw + 1.0e-5f ) ||
 									   ( b3AbsFloat( absNo - absNw ) <= 1.0e-5f && oAxis > wAxis );
 				}
+			}
+		}
+	}
+
+	if ( !yieldToOtherFace )
+	{
+		const float kTieTol = 0.005f * linearSlop;
+		float backSep = signedBack - hullMaxW;
+		if ( backSep > bestSep + kTieTol )
+		{
+			if ( !haveRange )
+			{
+				hu0 = b3ClampInt( (int)floorf( ( b3VoxVecAxis( hullAABBInA.lowerBound, uAxis ) - specDist - origU ) * invH ), u0, u1 - 1 );
+				hu1 = b3ClampInt( (int)floorf( ( b3VoxVecAxis( hullAABBInA.upperBound, uAxis ) + specDist - origU ) * invH ) + 1, u0 + 1, u1 );
+				hv0 = b3ClampInt( (int)floorf( ( b3VoxVecAxis( hullAABBInA.lowerBound, vAxis ) - specDist - origV ) * invH ), v0, v1 - 1 );
+				hv1 = b3ClampInt( (int)floorf( ( b3VoxVecAxis( hullAABBInA.upperBound, vAxis ) + specDist - origV ) * invH ) + 1, v0 + 1, v1 );
+			}
+			if ( b3VoxRectOppositeExposed( data, wAxis, wSign, uAxis, vAxis, w, hu0, hu1, hv0, hv1 ) )
+			{
+				yieldToOtherFace = true;
 			}
 		}
 	}
@@ -1405,7 +1417,7 @@ void b3GatherVoxelHullCandidates( b3VoxelCandList* out, const b3VoxelData* data,
 	int ccx = (int)floorf( ( hullCenterInA.x - data->origin.x ) * invH );
 	int ccy = (int)floorf( ( hullCenterInA.y - data->origin.y ) * invH );
 	int ccz = (int)floorf( ( hullCenterInA.z - data->origin.z ) * invH );
-	bool hullCenterSolid = b3VoxelGetCellInterior( data, ccx, ccy, ccz );
+	bool hullCenterSolid = b3VoxelGetCellHalo( data, ccx, ccy, ccz );
 
 	uint64_t activeSlices[6];
 	if ( !b3VoxelActiveFaceSlices( data, lo, hi, activeSlices ) )
@@ -1436,7 +1448,6 @@ void b3GatherVoxelHullCandidates( b3VoxelCandList* out, const b3VoxelData* data,
 
 		float hullMinW = ( wSign > 0 ) ? b3VoxVecAxis( hullAABB.lowerBound, wAxis ) : -b3VoxVecAxis( hullAABB.upperBound, wAxis );
 		float hullMaxW = ( wSign > 0 ) ? b3VoxVecAxis( hullAABB.upperBound, wAxis ) : -b3VoxVecAxis( hullAABB.lowerBound, wAxis );
-		float hullCenterW = ( wSign > 0 ) ? b3VoxVecAxis( hullCenterInA, wAxis ) : -b3VoxVecAxis( hullCenterInA, wAxis );
 
 		for ( int w = w0; w <= w1; ++w )
 		{
@@ -1455,7 +1466,7 @@ void b3GatherVoxelHullCandidates( b3VoxelCandList* out, const b3VoxelData* data,
 			{
 				continue;
 			}
-			if ( !hullCenterSolid && hullCenterW < signedBack )
+			if ( !hullCenterSolid && hullMaxW < signedPlane )
 			{
 				continue;
 			}
