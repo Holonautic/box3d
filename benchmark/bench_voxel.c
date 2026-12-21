@@ -5,8 +5,11 @@
 #include "box3d/collision.h"
 #include "box3d/constants.h"
 #include "box3d/math_functions.h"
+#include "contact.h"
 #include "physics_world.h"
 #include "recording.h"
+#include "shape.h"
+#include "voxel.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -1312,6 +1315,194 @@ static void Bench11_WoodlandAwakeRagdoll( void )
 			(double)pairSum[0] / ( pairSum[1] > 0 ? (double)pairSum[1] : 1.0 ) );
 }
 
+static b3HullData* BuildDecagonalCapsuleHull( float halfLen, float radius )
+{
+	// Matches legacy 42-vertex decagonal dome capsule hull workaround.
+	const int sides = 10;
+	const float tau = 6.283185307f;
+	const float capRad = 43.0f * ( 3.141592653f / 180.0f );
+	float capR = radius * cosf( capRad );
+	float capZ = halfLen + radius * sinf( capRad );
+	b3Vec3 pts[42];
+	int n = 0;
+	for ( int i = 0; i < sides; ++i )
+	{
+		float a = (float)i * ( tau / (float)sides );
+		float x = cosf( a ) * radius;
+		float y = sinf( a ) * radius;
+		pts[n++] = (b3Vec3){ x, y, -halfLen };
+		pts[n++] = (b3Vec3){ x, y, halfLen };
+		float ca = a + 0.5f * ( tau / (float)sides );
+		float cx = cosf( ca ) * capR;
+		float cy = sinf( ca ) * capR;
+		pts[n++] = (b3Vec3){ cx, cy, -capZ };
+		pts[n++] = (b3Vec3){ cx, cy, capZ };
+	}
+	pts[n++] = (b3Vec3){ 0.0f, 0.0f, -( halfLen + radius ) };
+	pts[n++] = (b3Vec3){ 0.0f, 0.0f, halfLen + radius };
+	return b3CreateHull( pts, n, 42 );
+}
+
+static void Bench12_CapsuleVsVoxel( void )
+{
+	// 1,000 tilted & horizontal capsules (r = 5..35 mm, L = 0.11..1.82 m) settling and sliding
+	// across a 64x16x64 terrain slab + 1-cell thin bridge: legacy 42-vtx hull vs analytical capsule.
+	const int N = 1000;
+	const int STEPS = 120;
+	double stepMs[2] = { 0 };
+	int sunkCount[2] = { 0 };
+
+	for ( int mode = 0; mode < 2; ++mode )
+	{
+		b3WorldDef wd = b3DefaultWorldDef();
+		wd.gravity = (b3Vec3){ 0.0f, -9.81f, 0.0f };
+		b3WorldId w = b3CreateWorld( &wd );
+		b3ShapeDef sd = b3DefaultShapeDef();
+		sd.baseMaterial.friction = 0.6f;
+
+		b3VoxelDef vdef = b3DefaultVoxelDef();
+		vdef.cellSize = VOX_CELL;
+		vdef.cellCountX = 64;
+		vdef.cellCountY = 16;
+		vdef.cellCountZ = 64;
+		b3VoxelData* gd = b3CreateVoxelData( &vdef );
+		b3VoxelBox boxes[2] = {
+			{ 0, 0, 0, 64, 6, 64, 1, 0 },
+			{ 16, 10, 16, 48, 11, 48, 1, 0 }, // 1-cell thin elevated bridge
+		};
+		b3VoxelData_FillBoxes( gd, boxes, 2 );
+		b3BodyDef sb = b3DefaultBodyDef();
+		b3BodyId g = b3CreateBody( w, &sb );
+		b3CreateVoxelShape( g, &sd, gd );
+		b3DestroyVoxelData( gd );
+
+		const struct
+		{
+			float len;
+			float r;
+		} specs[5] = {
+			{ 0.110f, 0.0050f },
+			{ 0.115f, 0.0075f },
+			{ 0.400f, 0.0350f },
+			{ 1.435f, 0.0173f },
+			{ 1.824f, 0.0205f },
+		};
+		b3HullData* hulls[5] = { NULL };
+		if ( mode == 0 )
+		{
+			for ( int k = 0; k < 5; ++k )
+			{
+				hulls[k] = BuildDecagonalCapsuleHull( 0.5f * ( specs[k].len - 2.0f * specs[k].r ), specs[k].r );
+			}
+		}
+
+		b3BodyId bodies[1000];
+		uint32_t rng = 0x51A0CA91u;
+		for ( int i = 0; i < N; ++i )
+		{
+			int k = i % 5;
+			float halfLen = 0.5f * ( specs[k].len - 2.0f * specs[k].r );
+			float r = specs[k].r;
+			bool onBridge = ( i & 1 ) != 0;
+			int gx = i % 25;
+			int gz = ( i / 25 ) % 40;
+			float px = onBridge ? ( 1.8f + (float)( gx % 24 ) * 0.11f ) : ( 0.6f + (float)gx * 0.21f );
+			float pz = onBridge ? ( 1.8f + (float)( gz % 24 ) * 0.11f ) : ( 0.6f + (float)gz * 0.13f );
+			float floorY = onBridge ? 1.1f : 0.6f;
+			float tilt = ( i % 3 == 0 ) ? 0.02f : BenchRandF( &rng, 0.2f, 1.3f );
+			b3BodyDef db = b3DefaultBodyDef();
+			db.type = b3_dynamicBody;
+			db.position = (b3Pos){ px, floorY + 0.18 + ( i / 200 ) * 0.14 + halfLen * 0.4, pz };
+			db.rotation = b3MakeQuatFromAxisAngle( b3Normalize( (b3Vec3){ 1.0f, 0.1f, 0.3f } ), tilt );
+			db.linearVelocity = (b3Vec3){ BenchRandF( &rng, -0.5f, 0.5f ), -2.0f, BenchRandF( &rng, -0.5f, 0.5f ) };
+			bodies[i] = b3CreateBody( w, &db );
+			b3ShapeDef csd = b3DefaultShapeDef();
+			csd.density = 1.0f;
+			csd.baseMaterial.friction = 0.6f;
+			if ( mode == 0 && hulls[k] != NULL )
+			{
+				b3CreateHullShape( bodies[i], &csd, hulls[k] );
+			}
+			else
+			{
+				b3Capsule cap = { { 0.0f, 0.0f, -halfLen }, { 0.0f, 0.0f, halfLen }, r };
+				b3CreateCapsuleShape( bodies[i], &csd, &cap );
+			}
+		}
+
+		uint64_t t0 = b3GetTicks();
+		for ( int s = 0; s < STEPS; ++s )
+		{
+			b3World_Step( w, 1.0f / 60.0f, 4 );
+		}
+		stepMs[mode] = (double)b3GetMilliseconds( t0 );
+
+		for ( int i = 0; i < N; ++i )
+		{
+			b3Pos bp = b3Body_GetPosition( bodies[i] );
+			if ( bp.x >= 0.0 && bp.x <= 6.4 && bp.z >= 0.0 && bp.z <= 6.4 && bp.y < 0.55 )
+			{
+				sunkCount[mode]++;
+			}
+		}
+		for ( int k = 0; k < 5; ++k )
+		{
+			if ( hulls[k] != NULL )
+			{
+				b3DestroyHull( hulls[k] );
+			}
+		}
+		b3DestroyWorld( w );
+	}
+
+	// Also measure isolated narrowphase (b3CollideVoxelAndShape) across 50,000 tilted/horizontal queries.
+	double npMs[2] = { 0 };
+	{
+		b3VoxelDef vdef = b3DefaultVoxelDef();
+		vdef.cellSize = VOX_CELL;
+		vdef.cellCountX = 64;
+		vdef.cellCountY = 16;
+		vdef.cellCountZ = 64;
+		b3VoxelData* gd = b3CreateVoxelData( &vdef );
+		b3VoxelBox boxes[2] = {
+			{ 0, 0, 0, 64, 6, 64, 1, 0 },
+			{ 16, 10, 16, 48, 11, 48, 1, 0 },
+		};
+		b3VoxelData_FillBoxes( gd, boxes, 2 );
+		b3HullData* hull = BuildDecagonalCapsuleHull( 0.89f, 0.0205f );
+		b3Shape hShape = { 0 };
+		hShape.type = b3_hullShape;
+		hShape.hull = hull;
+		b3Shape cShape = { 0 };
+		cShape.type = b3_capsuleShape;
+		cShape.capsule = (b3Capsule){ { 0.0f, 0.0f, -0.89f }, { 0.0f, 0.0f, 0.89f }, 0.0205f };
+		b3Manifold ms[B3_MAX_MANIFOLDS];
+		int sink = 0;
+		for ( int mode = 0; mode < 2; ++mode )
+		{
+			uint32_t rng = 0x13572468u;
+			uint64_t t0 = b3GetTicks();
+			for ( int i = 0; i < 50000; ++i )
+			{
+				float tilt = ( i & 3 ) == 0 ? 0.01f : BenchRandF( &rng, 0.1f, 1.4f );
+				b3Transform xf = {
+					.p = { BenchRandF( &rng, 1.0f, 5.4f ), 0.61f + BenchRandF( &rng, -0.02f, 0.03f ), BenchRandF( &rng, 1.0f, 5.4f ) },
+					.q = b3MakeQuatFromAxisAngle( b3Normalize( (b3Vec3){ 1.0f, 0.0f, 0.3f } ), tilt ),
+				};
+				sink += b3CollideVoxelAndShape( ms, B3_MAX_MANIFOLDS, gd, mode == 0 ? &hShape : &cShape, xf, true );
+			}
+			npMs[mode] = (double)b3GetMilliseconds( t0 );
+		}
+		if ( sink == -1 ) printf( "sink\n" );
+		b3DestroyHull( hull );
+		b3DestroyVoxelData( gd );
+	}
+	printf( "| 12. 1000 capsules on terrain+bridge (42-vtx hull vs analytical) | %.2f ms (tun=%d), np=%.2f ms | %.2f ms (tun=%d), np=%.2f ms | %.2fx step, %.2fx np |\n",
+			stepMs[0], sunkCount[0], npMs[0], stepMs[1], sunkCount[1], npMs[1],
+			stepMs[0] / ( stepMs[1] > 1e-6 ? stepMs[1] : 1e-6 ),
+			npMs[0] / ( npMs[1] > 1e-6 ? npMs[1] : 1e-6 ) );
+}
+
 int main( void )
 {
 	printf( "| Workload | Baseline (4x4x4 16^3 Mesh) | b3_voxelShape | Ratio | Gate |\n" );
@@ -1326,5 +1517,6 @@ int main( void )
 	Bench9_ChunkInitAndRam();
 	Bench10_Determinism();
 	Bench11_WoodlandAwakeRagdoll();
+	Bench12_CapsuleVsVoxel();
 	return 0;
 }

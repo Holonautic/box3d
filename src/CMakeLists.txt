@@ -98,6 +98,7 @@ set(BOX3D_SOURCE_FILES
 	types.c
 	verstable.h
 	voxel_box.c
+	voxel_capsule.c
 	voxel_contact.c
 	voxel_internal.h
 	voxel_pair.c

@@ -121,7 +121,7 @@ void b3GatherVoxelBoxCandidates( b3VoxelCandList* out, const b3VoxelData* data, 
 void b3GatherVoxelSphereCandidates( b3VoxelCandList* out, const b3VoxelData* data, const b3Sphere* sphereB,
 									b3Transform xfBtoA, float specDist );
 void b3GatherVoxelCapsuleCandidates( b3VoxelCandList* out, const b3VoxelData* data, const b3Capsule* capB,
-									 b3Transform xfBtoA, float specDist );
+									 b3Transform xfBtoA, float specDist, float linearSlop );
 void b3GatherVoxelHullCandidatesGeneral( b3VoxelCandList* out, const b3VoxelData* data, const b3HullData* hullB,
 										 b3Transform xfBtoA, float specDist, float linearSlop );
 void b3GatherVoxelHullCandidates( b3VoxelCandList* out, const b3VoxelData* data, const b3HullData* hullB,

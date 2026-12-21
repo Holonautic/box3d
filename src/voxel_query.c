@@ -619,19 +619,35 @@ b3CastOutput b3RayCastVoxel( const b3VoxelData* data, const b3RayCastInput* inpu
 	return output;
 }
 
-static bool b3VoxProxyOverlapsBox( const b3ShapeProxy* proxy, b3AABB box )
+static bool b3VoxProxyOverlapsBoxAt( const b3ShapeProxy* proxy, b3AABB box, b3Vec3* outPoint )
 {
 	float r = proxy->radius;
 	if ( proxy->count == 1 )
 	{
 		b3Vec3 c = b3VoxelClosestPointOnAABB( box, proxy->points[0] );
-		return b3DistanceSquared( proxy->points[0], c ) <= r * r;
+		if ( b3DistanceSquared( proxy->points[0], c ) <= r * r )
+		{
+			if ( outPoint != NULL )
+			{
+				*outPoint = c;
+			}
+			return true;
+		}
+		return false;
 	}
 	if ( proxy->count == 2 )
 	{
 		b3Vec3 sPt, bPt;
 		float dist = b3VoxelSegmentToAABB( proxy->points[0], proxy->points[1], box, &sPt, &bPt );
-		return dist <= r;
+		if ( dist <= r )
+		{
+			if ( outPoint != NULL )
+			{
+				*outPoint = bPt;
+			}
+			return true;
+		}
+		return false;
 	}
 
 	b3Vec3 lo = box.lowerBound;
@@ -647,10 +663,19 @@ static bool b3VoxProxyOverlapsBox( const b3ShapeProxy* proxy, b3AABB box )
 	input.useRadii = true;
 	b3SimplexCache cache = { 0 };
 	b3DistanceOutput out = b3ShapeDistance( &input, &cache, NULL, 0 );
-	return out.distance <= B3_OVERLAP_SLOP;
+	if ( out.distance <= B3_OVERLAP_SLOP )
+	{
+		if ( outPoint != NULL )
+		{
+			*outPoint = out.pointA;
+		}
+		return true;
+	}
+	return false;
 }
 
-bool b3OverlapVoxel( const b3VoxelData* data, b3Transform shapeTransform, const b3ShapeProxy* proxy )
+static bool b3OverlapVoxelAt( const b3VoxelData* data, b3Transform shapeTransform, const b3ShapeProxy* proxy,
+							  int outCell[3], b3Vec3* outPoint )
 {
 	if ( data == NULL || data->solidCellCount <= 0 || proxy == NULL || proxy->count <= 0 )
 	{
@@ -689,6 +714,16 @@ bool b3OverlapVoxel( const b3VoxelData* data, b3Transform shapeTransform, const 
 	int cz = (int)floorf( ( centroid.z - data->origin.z ) * invH );
 	if ( b3VoxelGetCellInterior( data, cx, cy, cz ) )
 	{
+		if ( outCell != NULL )
+		{
+			outCell[0] = cx;
+			outCell[1] = cy;
+			outCell[2] = cz;
+		}
+		if ( outPoint != NULL )
+		{
+			*outPoint = centroid;
+		}
 		return true;
 	}
 
@@ -733,8 +768,19 @@ bool b3OverlapVoxel( const b3VoxelData* data, b3Transform shapeTransform, const 
 						{ data->origin.x + (float)( ox + 8 ) * h, data->origin.y + (float)( oy + 8 ) * h,
 						  data->origin.z + (float)( oz + 8 ) * h },
 					};
-					if ( b3VoxProxyOverlapsBox( &localProxy, brickBox ) )
+					b3Vec3 hitPt = b3Vec3_zero;
+					if ( b3VoxProxyOverlapsBoxAt( &localProxy, brickBox, &hitPt ) )
 					{
+						if ( outCell != NULL )
+						{
+							outCell[0] = b3ClampInt( (int)floorf( ( hitPt.x - data->origin.x ) * invH ), ox, ox + 7 );
+							outCell[1] = b3ClampInt( (int)floorf( ( hitPt.y - data->origin.y ) * invH ), oy, oy + 7 );
+							outCell[2] = b3ClampInt( (int)floorf( ( hitPt.z - data->origin.z ) * invH ), oz, oz + 7 );
+						}
+						if ( outPoint != NULL )
+						{
+							*outPoint = hitPt;
+						}
 						return true;
 					}
 					continue;
@@ -763,8 +809,19 @@ bool b3OverlapVoxel( const b3VoxelData* data, b3Transform shapeTransform, const 
 							{ data->origin.x + (float)( gx + 1 ) * h, data->origin.y + (float)( gy + 1 ) * h,
 							  data->origin.z + (float)( gz + 1 ) * h },
 						};
-						if ( b3VoxProxyOverlapsBox( &localProxy, cellBox ) )
+						b3Vec3 hitPt = b3Vec3_zero;
+						if ( b3VoxProxyOverlapsBoxAt( &localProxy, cellBox, &hitPt ) )
 						{
+							if ( outCell != NULL )
+							{
+								outCell[0] = gx;
+								outCell[1] = gy;
+								outCell[2] = gz;
+							}
+							if ( outPoint != NULL )
+							{
+								*outPoint = hitPt;
+							}
 							return true;
 						}
 					}
@@ -774,6 +831,11 @@ bool b3OverlapVoxel( const b3VoxelData* data, b3Transform shapeTransform, const 
 	}
 
 	return false;
+}
+
+bool b3OverlapVoxel( const b3VoxelData* data, b3Transform shapeTransform, const b3ShapeProxy* proxy )
+{
+	return b3OverlapVoxelAt( data, shapeTransform, proxy, NULL, NULL );
 }
 
 static bool b3VoxCastProxyAtBox( const b3ShapeProxy* proxy, b3Vec3 translation, float maxFraction, bool canEncroach,
@@ -888,25 +950,18 @@ b3CastOutput b3ShapeCastVoxel( const b3VoxelData* data, const b3ShapeCastInput* 
 		return best;
 	}
 
-	// Exact t = 0 initial overlap check (including solid interior).
-	if ( b3OverlapVoxel( data, b3Transform_identity, &input->proxy ) )
+	// Exact t = 0 initial overlap check (including solid interior and endpoint witness).
+	int hitCell[3] = { 0, 0, 0 };
+	b3Vec3 hitPoint = b3Vec3_zero;
+	if ( b3OverlapVoxelAt( data, b3Transform_identity, &input->proxy, hitCell, &hitPoint ) )
 	{
-		b3Vec3 centroid = b3Vec3_zero;
-		for ( int i = 0; i < input->proxy.count; ++i )
-		{
-			centroid = b3Add( centroid, input->proxy.points[i] );
-		}
-		centroid = b3MulSV( 1.0f / (float)input->proxy.count, centroid );
-		int ix = b3ClampInt( (int)floorf( ( centroid.x - data->origin.x ) * data->invCellSize ), 0, data->cellCountX - 1 );
-		int iy = b3ClampInt( (int)floorf( ( centroid.y - data->origin.y ) * data->invCellSize ), 0, data->cellCountY - 1 );
-		int iz = b3ClampInt( (int)floorf( ( centroid.z - data->origin.z ) * data->invCellSize ), 0, data->cellCountZ - 1 );
 		best.hit = true;
 		best.fraction = 0.0f;
-		best.point = centroid;
+		best.point = hitPoint;
 		float dLenSq = b3Dot( input->translation, input->translation );
 		best.normal = dLenSq > 1.0e-12f ? b3MulSV( -1.0f / sqrtf( dLenSq ), input->translation ) : b3Vec3_zero;
-		best.triangleIndex = b3PackVoxelHit( data, ix, iy, iz, b3_voxelFaceCornerOrInterior );
-		best.materialIndex = (int)b3VoxelGetBrickMaterial( data, b3VoxelDirIndex( data, ix >> 3, iy >> 3, iz >> 3 ) );
+		best.triangleIndex = b3PackVoxelHit( data, hitCell[0], hitCell[1], hitCell[2], b3_voxelFaceCornerOrInterior );
+		best.materialIndex = (int)b3VoxelGetBrickMaterial( data, b3VoxelDirIndex( data, hitCell[0] >> 3, hitCell[1] >> 3, hitCell[2] >> 3 ) );
 		return best;
 	}
 

@@ -733,7 +733,7 @@ static int b3CollideVoxelInternal( b3Manifold* outManifolds, int maxManifolds, c
 			break;
 		case b3_capsuleShape:
 			radiusB = shapeB->capsule.radius;
-			b3GatherVoxelCapsuleCandidates( &cands, data, &shapeB->capsule, xfBtoA, specDist );
+			b3GatherVoxelCapsuleCandidates( &cands, data, &shapeB->capsule, xfBtoA, specDist, linearSlop );
 			break;
 		case b3_hullShape:
 			hullB = shapeB->hull;
@@ -762,23 +762,54 @@ static int b3CollideVoxelInternal( b3Manifold* outManifolds, int maxManifolds, c
 	}
 	if ( count == 0 || sphereEmbedded )
 	{
-		b3Vec3 centerInA = b3TransformPoint( xfBtoA, b3GetShapeCentroid( shapeB ) );
-		b3Vec3 escN;
-		float escDist;
-		int ex, ey, ez;
-		if ( b3VoxelFindEscape( data, centerInA, &escN, &escDist, &ex, &ey, &ez ) )
+		b3Vec3 samples[3];
+		int sampleCount = 1;
+		if ( shapeB->type == b3_capsuleShape )
+		{
+			samples[0] = b3TransformPoint( xfBtoA, shapeB->capsule.center1 );
+			samples[1] = b3TransformPoint( xfBtoA, b3GetShapeCentroid( shapeB ) );
+			samples[2] = b3TransformPoint( xfBtoA, shapeB->capsule.center2 );
+			sampleCount = 3;
+		}
+		else
+		{
+			samples[0] = b3TransformPoint( xfBtoA, b3GetShapeCentroid( shapeB ) );
+		}
+
+		bool foundEsc = false;
+		b3Vec3 bestCenter = b3Vec3_zero;
+		b3Vec3 bestEscN = b3Vec3_zero;
+		float bestEscDist = -1.0f;
+		int bestX = 0, bestY = 0, bestZ = 0;
+		for ( int si = 0; si < sampleCount; ++si )
+		{
+			b3Vec3 escN;
+			float escDist;
+			int ex, ey, ez;
+			if ( b3VoxelFindEscape( data, samples[si], &escN, &escDist, &ex, &ey, &ez ) && escDist > bestEscDist )
+			{
+				foundEsc = true;
+				bestCenter = samples[si];
+				bestEscN = escN;
+				bestEscDist = escDist;
+				bestX = ex;
+				bestY = ey;
+				bestZ = ez;
+			}
+		}
+		if ( foundEsc )
 		{
 			b3Manifold* m = outManifolds;
 			*m = (b3Manifold){ 0 };
-			m->normal = escN;
+			m->normal = bestEscN;
 			m->pointCount = 1;
-			float sep = -( escDist + radiusB );
-			m->points[0].anchorA = b3MulAdd( centerInA, escDist, escN );
+			float sep = -( bestEscDist + radiusB );
+			m->points[0].anchorA = b3MulAdd( bestCenter, bestEscDist, bestEscN );
 			m->points[0].anchorB = m->points[0].anchorA;
 			m->points[0].separation = sep;
-			m->points[0].featureId = b3VoxMakeFeatureId( b3_voxelFaceCornerOrInterior, ( ex + ey + ez ) & 0x1FFF,
+			m->points[0].featureId = b3VoxMakeFeatureId( b3_voxelFaceCornerOrInterior, ( bestX + bestY + bestZ ) & 0x1FFF,
 														 b3FeaturePair_single );
-			m->points[0].triangleIndex = b3PackVoxelHit( data, ex, ey, ez, b3_voxelFaceCornerOrInterior );
+			m->points[0].triangleIndex = b3PackVoxelHit( data, bestX, bestY, bestZ, b3_voxelFaceCornerOrInterior );
 			count = 1;
 		}
 	}
@@ -828,7 +859,23 @@ bool b3ComputeVoxelManifolds( b3World* world, b3Contact* contact, const b3Shape*
 	const float specDist = enableSpeculative ? B3_SPECULATIVE_DISTANCE : 0.0f;
 	bool validQueryBox = false;
 	b3AABB qBox = b3VoxelQueryBoxForShape( shapeB, xfBtoA, specDist, &validQueryBox );
-	if ( !validQueryBox || !b3VoxelHasContactCandidateInBox( shapeA->voxel, qBox ) )
+	bool hasCand = b3VoxelHasContactCandidateInBox( shapeA->voxel, qBox );
+	if ( !hasCand && shapeB->type == b3_capsuleShape && b3VoxelHasSolidInBox( shapeA->voxel, qBox ) )
+	{
+		const b3VoxelData* data = shapeA->voxel;
+		float invH = data->invCellSize;
+		b3Vec3 c1 = b3TransformPoint( xfBtoA, shapeB->capsule.center1 );
+		b3Vec3 c2 = b3TransformPoint( xfBtoA, shapeB->capsule.center2 );
+		hasCand = b3VoxelGetCellInterior( data,
+										  (int)floorf( ( c1.x - data->origin.x ) * invH ),
+										  (int)floorf( ( c1.y - data->origin.y ) * invH ),
+										  (int)floorf( ( c1.z - data->origin.z ) * invH ) ) ||
+				  b3VoxelGetCellInterior( data,
+										  (int)floorf( ( c2.x - data->origin.x ) * invH ),
+										  (int)floorf( ( c2.y - data->origin.y ) * invH ),
+										  (int)floorf( ( c2.z - data->origin.z ) * invH ) );
+	}
+	if ( !validQueryBox || !hasCand )
 	{
 		if ( contact->manifoldCount > 0 )
 		{
@@ -1333,6 +1380,16 @@ b3TOIOutput b3VoxelTimeOfImpact( const b3VoxelData* data, const b3Shape* shapeB,
 	};
 	b3Vec3 c1A = b3InvTransformPoint( xfA, b3TransformPoint( xfB1, localCentroidB ) );
 	b3Vec3 c2A = b3InvTransformPoint( xfA2, b3TransformPoint( xfB2, localCentroidB ) );
+	b3Vec3 cap1StartA = b3Vec3_zero, cap1EndA = b3Vec3_zero;
+	b3Vec3 cap2StartA = b3Vec3_zero, cap2EndA = b3Vec3_zero;
+	bool isCapsule = ( shapeB->type == b3_capsuleShape );
+	if ( isCapsule )
+	{
+		cap1StartA = b3InvTransformPoint( xfA, b3TransformPoint( xfB1, shapeB->capsule.center1 ) );
+		cap1EndA = b3InvTransformPoint( xfA2, b3TransformPoint( xfB2, shapeB->capsule.center1 ) );
+		cap2StartA = b3InvTransformPoint( xfA, b3TransformPoint( xfB1, shapeB->capsule.center2 ) );
+		cap2EndA = b3InvTransformPoint( xfA2, b3TransformPoint( xfB2, shapeB->capsule.center2 ) );
+	}
 
 	b3TOIInput input = { 0 };
 	input.sweepA = *sweepA;
@@ -1367,12 +1424,22 @@ b3TOIOutput b3VoxelTimeOfImpact( const b3VoxelData* data, const b3Shape* shapeB,
 		int vAxis = ( wAxis == 2 ) ? 1 : 2;
 		float c1w = b3VoxVecAxisQ( c1A, wAxis );
 		float c2w = b3VoxVecAxisQ( c2A, wAxis );
+		float maxW = b3MaxFloat( c1w * (float)wSign, c2w * (float)wSign );
+		if ( isCapsule )
+		{
+			float eMax = b3MaxFloat(
+				b3MaxFloat( b3VoxVecAxisQ( cap1StartA, wAxis ) * (float)wSign,
+							b3VoxVecAxisQ( cap1EndA, wAxis ) * (float)wSign ),
+				b3MaxFloat( b3VoxVecAxisQ( cap2StartA, wAxis ) * (float)wSign,
+							b3VoxVecAxisQ( cap2EndA, wAxis ) * (float)wSign ) );
+			maxW = b3MaxFloat( maxW, eMax );
+		}
 
 		for ( int w = lo[wAxis]; w <= hi[wAxis]; ++w )
 		{
 			float planeCoord = b3VoxVecAxisQ( data->origin, wAxis ) + (float)( w + ( wSign > 0 ? 1 : 0 ) ) * h;
-			// Skip back-facing slices where the body starts behind the exposed face.
-			if ( ( c1w - planeCoord ) * (float)wSign < 0.0f && ( c2w - planeCoord ) * (float)wSign < 0.0f )
+			// Skip back-facing slices where the body starts and ends behind the exposed face.
+			if ( maxW < planeCoord * (float)wSign )
 			{
 				continue;
 			}
@@ -1495,37 +1562,57 @@ b3TOIOutput b3VoxelTimeOfImpact( const b3VoxelData* data, const b3Shape* shapeB,
 							}
 							else if ( out.fraction == 0.0f )
 							{
-								// Inner-sphere centroid fallback so fast weapons never tunnel 1-cell walls.
-								input.proxyB = (b3ShapeProxy){ &localCentroidB, 1, fallbackRadius + B3_LINEAR_SLOP };
-								out = b3TimeOfImpact( &input );
-								if ( 0.0f < out.fraction && out.fraction < input.maxFraction )
+								// Inner-sphere fallback so fast weapons never tunnel 1-cell walls.
+								// For capsules, probe both endpoints as well as centroid so a long
+								// spear starting in tip touch still stops on its leading end.
+								b3Vec3 probePts[3];
+								int probeCount = 1;
+								float probeRadius = fallbackRadius + B3_LINEAR_SLOP;
+								if ( isCapsule )
 								{
-									b3Quat qAt = b3NLerp( sweepA->q1, sweepA->q2, out.fraction );
-									b3Transform xfAt = {
-										.p = b3Sub( b3Lerp( sweepA->c1, sweepA->c2, out.fraction ),
-													b3RotateVector( qAt, sweepA->localCenter ) ),
-										.q = qAt,
-									};
-									b3Vec3 lp = b3InvTransformPoint( xfAt, out.point );
-									b3Vec3 ln = b3InvRotateVector( xfAt.q, out.normal );
-									int hitC[3];
-									hitC[wAxis] = w;
-									hitC[uAxis] = b3ClampInt( (int)floorf( ( b3VoxVecAxisQ( lp, uAxis ) - b3VoxVecAxisQ( data->origin, uAxis ) ) * invH ),
-															  uTile + du0, uTile + du0 + runLen - 1 );
-									hitC[vAxis] = b3ClampInt( (int)floorf( ( b3VoxVecAxisQ( lp, vAxis ) - b3VoxVecAxisQ( data->origin, vAxis ) ) * invH ),
-															  vTile + dv, vTile + dv1 - 1 );
-									int sVec[3] = { 0, 0, 0 };
-									sVec[wAxis] = wSign;
-									if ( b3VoxVecAxisQ( ln, uAxis ) > 1.0e-3f ) sVec[uAxis] = 1;
-									else if ( b3VoxVecAxisQ( ln, uAxis ) < -1.0e-3f ) sVec[uAxis] = -1;
-									if ( b3VoxVecAxisQ( ln, vAxis ) > 1.0e-3f ) sVec[vAxis] = 1;
-									else if ( b3VoxVecAxisQ( ln, vAxis ) < -1.0e-3f ) sVec[vAxis] = -1;
-									uint8_t fmask = b3VoxelCellExposedMaskFast( data, hitC[0], hitC[1], hitC[2] );
-									if ( b3VoxelVoronoiActive( data, hitC[0], hitC[1], hitC[2], fmask, sVec[0], sVec[1], sVec[2] ) )
+									probePts[0] = shapeB->capsule.center1;
+									probePts[1] = localCentroidB;
+									probePts[2] = shapeB->capsule.center2;
+									probeCount = 3;
+									probeRadius = b3MaxFloat( 0.5f * shapeB->capsule.radius, B3_LINEAR_SLOP );
+								}
+								else
+								{
+									probePts[0] = localCentroidB;
+								}
+								for ( int pi = 0; pi < probeCount; ++pi )
+								{
+									input.proxyB = (b3ShapeProxy){ &probePts[pi], 1, probeRadius };
+									b3TOIOutput fbOut = b3TimeOfImpact( &input );
+									if ( 0.0f < fbOut.fraction && fbOut.fraction < input.maxFraction )
 									{
-										best = out;
-										best.usedFallback = true;
-										input.maxFraction = out.fraction;
+										b3Quat qAt = b3NLerp( sweepA->q1, sweepA->q2, fbOut.fraction );
+										b3Transform xfAt = {
+											.p = b3Sub( b3Lerp( sweepA->c1, sweepA->c2, fbOut.fraction ),
+														b3RotateVector( qAt, sweepA->localCenter ) ),
+											.q = qAt,
+										};
+										b3Vec3 lp = b3InvTransformPoint( xfAt, fbOut.point );
+										b3Vec3 ln = b3InvRotateVector( xfAt.q, fbOut.normal );
+										int hitC[3];
+										hitC[wAxis] = w;
+										hitC[uAxis] = b3ClampInt( (int)floorf( ( b3VoxVecAxisQ( lp, uAxis ) - b3VoxVecAxisQ( data->origin, uAxis ) ) * invH ),
+																  uTile + du0, uTile + du0 + runLen - 1 );
+										hitC[vAxis] = b3ClampInt( (int)floorf( ( b3VoxVecAxisQ( lp, vAxis ) - b3VoxVecAxisQ( data->origin, vAxis ) ) * invH ),
+																  vTile + dv, vTile + dv1 - 1 );
+										int sVec[3] = { 0, 0, 0 };
+										sVec[wAxis] = wSign;
+										if ( b3VoxVecAxisQ( ln, uAxis ) > 1.0e-3f ) sVec[uAxis] = 1;
+										else if ( b3VoxVecAxisQ( ln, uAxis ) < -1.0e-3f ) sVec[uAxis] = -1;
+										if ( b3VoxVecAxisQ( ln, vAxis ) > 1.0e-3f ) sVec[vAxis] = 1;
+										else if ( b3VoxVecAxisQ( ln, vAxis ) < -1.0e-3f ) sVec[vAxis] = -1;
+										uint8_t fmask = b3VoxelCellExposedMaskFast( data, hitC[0], hitC[1], hitC[2] );
+										if ( b3VoxelVoronoiActive( data, hitC[0], hitC[1], hitC[2], fmask, sVec[0], sVec[1], sVec[2] ) )
+										{
+											best = fbOut;
+											best.usedFallback = true;
+											input.maxFraction = fbOut.fraction;
+										}
 									}
 								}
 							}

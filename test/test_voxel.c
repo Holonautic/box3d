@@ -2457,6 +2457,389 @@ static int TestThinVoxelSlabToiStopsOnThinRoof( void )
 	return 0;
 }
 
+static int TestCapsuleVsVoxelAnalytical( void )
+{
+	// 1-cell (0.10 m) thin floor at y = [0.7, 0.8].
+	b3VoxelDef floorDef = b3DefaultVoxelDef();
+	floorDef.cellSize = 0.1f;
+	floorDef.cellCountX = 64;
+	floorDef.cellCountY = 16;
+	floorDef.cellCountZ = 64;
+	b3VoxelData* floorData = b3CreateVoxelData( &floorDef );
+	b3VoxelData_FillBox( floorData, 0, 7, 0, 64, 8, 64, true );
+	const float floorTop = 0.8f;
+
+	// 1. Deep-centerline tilted & nose-down capsules (depth > radius) must emit +Y contacts (zero dead zone).
+	const float anglesDeg[] = { 30.0f, 55.0f, 85.0f, 90.0f };
+	const float depths[] = { 0.001f, 0.018f, 0.045f };
+	const struct
+	{
+		float len;
+		float r;
+	} sizes[] = {
+		{ 0.110f, 0.0050f },
+		{ 0.115f, 0.0075f },
+		{ 0.400f, 0.0350f },
+		{ 1.435f, 0.0173f },
+		{ 1.824f, 0.0205f },
+	};
+	for ( int si = 0; si < ARRAY_COUNT( sizes ); ++si )
+	{
+		float halfSeg = 0.5f * ( sizes[si].len - 2.0f * sizes[si].r );
+		b3Shape capShape = { 0 };
+		capShape.type = b3_capsuleShape;
+		capShape.capsule.center1 = (b3Vec3){ 0.0f, 0.0f, -halfSeg };
+		capShape.capsule.center2 = (b3Vec3){ 0.0f, 0.0f, halfSeg };
+		capShape.capsule.radius = sizes[si].r;
+
+		for ( int ai = 0; ai < ARRAY_COUNT( anglesDeg ); ++ai )
+		{
+			float rad = -anglesDeg[ai] * ( 3.14159265f / 180.0f );
+			b3Quat q = b3MakeQuatFromAxisAngle( (b3Vec3){ 1.0f, 0.0f, 0.0f }, rad );
+			float endY = b3RotateVector( q, capShape.capsule.center1 ).y;
+			for ( int di = 0; di < ARRAY_COUNT( depths ); ++di )
+			{
+				b3Transform xf = {
+					.p = { 3.2f, floorTop - depths[di] - endY, 3.2f },
+					.q = q,
+				};
+				b3Manifold ms[B3_MAX_MANIFOLDS];
+				int mc = b3CollideVoxelAndShape( ms, B3_MAX_MANIFOLDS, floorData, &capShape, xf, true );
+				if ( mc < 1 || ms[0].pointCount < 1 || ms[0].normal.y <= 0.99f )
+				{
+					printf( "  fail si=%d angle=%.0f depth=%.3f mc=%d pc=%d n=(%.3f,%.3f,%.3f) sep=%.4f\n",
+							si, anglesDeg[ai], depths[di], mc, mc > 0 ? ms[0].pointCount : 0,
+							mc > 0 ? ms[0].normal.x : 0.0f, mc > 0 ? ms[0].normal.y : 0.0f,
+							mc > 0 ? ms[0].normal.z : 0.0f,
+							( mc > 0 && ms[0].pointCount > 0 ) ? ms[0].points[0].separation : 0.0f );
+				}
+				ENSURE( mc >= 1 );
+				ENSURE( ms[0].pointCount >= 1 );
+				ENSURE( ms[0].normal.y > 0.99f );
+				ENSURE( ms[0].points[0].separation <= -( depths[di] + sizes[si].r ) + 1.0e-3f );
+			}
+		}
+	}
+
+	// 2. Continuous tilt sweep across 2.86 degrees: no 2-pt -> 1-pt cliff while upper endpoint < specDist,
+	//    and all 2-point horizontal manifolds carry distinct featureIds.
+	{
+		float halfSeg = 0.08f;
+		float r = 0.015f;
+		b3Shape capShape = { 0 };
+		capShape.type = b3_capsuleShape;
+		capShape.capsule.center1 = (b3Vec3){ -halfSeg, 0.0f, 0.0f };
+		capShape.capsule.center2 = (b3Vec3){ halfSeg, 0.0f, 0.0f };
+		capShape.capsule.radius = r;
+
+		const float sweepDeg[] = { 0.0f, 1.0f, 2.5f, 2.85f, 2.87f, 3.5f, 5.0f, 6.5f };
+		int prevPts = 2;
+		for ( int i = 0; i < ARRAY_COUNT( sweepDeg ); ++i )
+		{
+			float rad = sweepDeg[i] * ( 3.14159265f / 180.0f );
+			b3Quat q = b3MakeQuatFromAxisAngle( (b3Vec3){ 0.0f, 0.0f, 1.0f }, rad );
+			float lowY = b3RotateVector( q, capShape.capsule.center1 ).y;
+			b3Transform xf = {
+				.p = { 3.2f, floorTop + r - 0.002f - lowY, 3.2f },
+				.q = q,
+			};
+			b3Manifold ms[B3_MAX_MANIFOLDS];
+			int mc = b3CollideVoxelAndShape( ms, B3_MAX_MANIFOLDS, floorData, &capShape, xf, true );
+			ENSURE( mc == 1 );
+			int pc = ms[0].pointCount;
+			float highSep = ( b3TransformPoint( xf, capShape.capsule.center2 ).y - floorTop ) - r;
+			if ( highSep < B3_SPECULATIVE_DISTANCE - 1.0e-4f )
+			{
+				ENSURE( pc == 2 );
+				ENSURE( ms[0].points[0].featureId != ms[0].points[1].featureId );
+			}
+			ENSURE( pc <= prevPts );
+			prevPts = pc;
+		}
+	}
+
+	// 3. Dynamic nose-down drop at 36 Hz and 72 Hz onto the 1-cell thin floor (no tunneling, settles).
+	const float rates[] = { 36.0f, 72.0f };
+	for ( int ri = 0; ri < ARRAY_COUNT( rates ); ++ri )
+	{
+		float dt = 1.0f / rates[ri];
+		int steps = (int)( rates[ri] * 2.0f );
+		b3WorldDef wd = b3DefaultWorldDef();
+		wd.gravity = (b3Vec3){ 0.0f, -9.81f, 0.0f };
+		b3WorldId w = b3CreateWorld( &wd );
+		b3BodyDef sb = b3DefaultBodyDef();
+		b3BodyId g = b3CreateBody( w, &sb );
+		b3ShapeDef sd = b3DefaultShapeDef();
+		sd.baseMaterial.friction = 0.9f;
+		b3CreateVoxelShape( g, &sd, floorData );
+
+		b3BodyId bodies[ARRAY_COUNT( sizes )];
+		float halfSegs[ARRAY_COUNT( sizes )];
+		for ( int si = 0; si < ARRAY_COUNT( sizes ); ++si )
+		{
+			halfSegs[si] = 0.5f * ( sizes[si].len - 2.0f * sizes[si].r );
+			b3BodyDef db = b3DefaultBodyDef();
+			db.type = b3_dynamicBody;
+			db.position = (b3Pos){ 1.2 + (double)si * 0.9, floorTop + halfSegs[si] + 0.65, 3.2 };
+			db.rotation = b3MakeQuatFromAxisAngle( (b3Vec3){ 1.0f, 0.0f, 0.0f }, -1.1f );
+			db.linearVelocity = (b3Vec3){ 0.5f, -8.5f, 0.0f };
+			bodies[si] = b3CreateBody( w, &db );
+			b3ShapeDef csd = b3DefaultShapeDef();
+			csd.density = 1.0f;
+			csd.baseMaterial.friction = 0.9f;
+			b3Capsule cap = { { 0.0f, 0.0f, -halfSegs[si] }, { 0.0f, 0.0f, halfSegs[si] }, sizes[si].r };
+			b3CreateCapsuleShape( bodies[si], &csd, &cap );
+		}
+		for ( int s = 0; s < steps; ++s )
+		{
+			b3World_Step( w, dt, 4 );
+		}
+		for ( int si = 0; si < ARRAY_COUNT( sizes ); ++si )
+		{
+			b3Pos p = b3Body_GetPosition( bodies[si] );
+			b3Quat q = b3Body_GetRotation( bodies[si] );
+			b3Vec3 v = b3Body_GetLinearVelocity( bodies[si] );
+			double tipY = p.y + (double)b3RotateVector( q, (b3Vec3){ 0.0f, 0.0f, -halfSegs[si] } ).y - sizes[si].r;
+			if ( p.y < floorTop - 0.02 || tipY < floorTop - 0.025 || b3AbsFloat( v.y ) >= 0.08f || b3Length( v ) >= 0.6f )
+			{
+				printf( "  drop fail rate=%.0f si=%d p=(%.3f,%.3f,%.3f) tipY=%.4f v=(%.3f,%.3f,%.3f)\n",
+						rates[ri], si, p.x, p.y, p.z, tipY, v.x, v.y, v.z );
+			}
+			ENSURE( p.y >= floorTop - 0.02 );
+			ENSURE( tipY >= floorTop - 0.025 );
+			// True analytical cylinders roll freely on zero-rolling-resistance floors;
+			// verify no tunneling through the 1-cell floor and vertical settling.
+			ENSURE( b3AbsFloat( v.y ) < 0.08f );
+			ENSURE( b3Length( v ) < 0.6f );
+		}
+		b3DestroyWorld( w );
+	}
+
+	// 4. 27-degree wedge/hasp contact preserves full spherical cap radius (0% facet loss).
+	{
+		b3BoxHull hasp = b3MakeBoxHull( 0.08f, 0.02f, 0.08f );
+		b3Quat haspRot = b3MakeQuatFromAxisAngle( (b3Vec3){ 1.0f, 0.0f, 0.0f }, 27.0f * ( 3.14159265f / 180.0f ) );
+		b3Vec3 n = b3RotateVector( haspRot, (b3Vec3){ 0.0f, 1.0f, 0.0f } );
+		float r = 0.032f;
+		b3Vec3 pStart = b3MulSV( 0.02f + r - 0.002f, n );
+		b3Capsule cap = { pStart, b3MulAdd( pStart, 0.10f, n ), r };
+		b3Transform xfHasp = { .p = b3Vec3_zero, .q = haspRot };
+		b3LocalManifoldPoint mPts[B3_MAX_MANIFOLD_POINTS] = { 0 };
+		b3LocalManifold m = { .points = mPts };
+		b3SimplexCache cache = { 0 };
+		b3CollideHullAndCapsule( &m, B3_MAX_MANIFOLD_POINTS, &hasp.base, &cap, b3InvertTransform( xfHasp ), &cache );
+		ENSURE( m.pointCount >= 1 );
+		ENSURE_SMALL( m.points[0].separation - ( -0.002f ), 5.0e-4f );
+	}
+
+	// 5. Seam sliding across a 4-slab corner (halos synced): zero vertical pop/snag.
+	{
+		b3WorldDef wd = b3DefaultWorldDef();
+		wd.gravity = (b3Vec3){ 0.0f, -9.81f, 0.0f };
+		b3WorldId w = b3CreateWorld( &wd );
+		b3ShapeDef sd = b3DefaultShapeDef();
+		sd.baseMaterial.friction = 0.0f;
+
+		for ( int sz = 0; sz < 2; ++sz )
+		{
+			for ( int sx = 0; sx < 2; ++sx )
+			{
+				b3VoxelDef def = b3DefaultVoxelDef();
+				def.cellSize = 0.1f;
+				def.cellCountX = 32;
+				def.cellCountY = 16;
+				def.cellCountZ = 32;
+				b3VoxelData* slab = b3CreateVoxelData( &def );
+				b3VoxelBox fill = { -1, 7, -1, 33, 8, 33, 1, 0 };
+				b3VoxelData_FillBoxes( slab, &fill, 1 );
+				b3BodyDef sb = b3DefaultBodyDef();
+				sb.position = (b3Pos){ (double)sx * 3.2, 0.0, (double)sz * 3.2 };
+				b3BodyId b = b3CreateBody( w, &sb );
+				b3CreateVoxelShape( b, &sd, slab );
+				b3DestroyVoxelData( slab );
+			}
+		}
+
+		const float speeds[] = { 2.0f, 8.0f, 20.0f };
+		float maxAbsVy = 0.0f;
+		for ( int sp = 0; sp < ARRAY_COUNT( speeds ); ++sp )
+		{
+			float r = 0.0205f;
+			b3BodyDef db = b3DefaultBodyDef();
+			db.type = b3_dynamicBody;
+			db.position = (b3Pos){ 1.8, floorTop + r, 1.8 };
+			db.linearVelocity = (b3Vec3){ speeds[sp], 0.0f, speeds[sp] };
+			db.rotation = b3MakeQuatFromAxisAngle( (b3Vec3){ 0.0f, 1.0f, 0.0f }, 0.785f );
+			b3BodyId b = b3CreateBody( w, &db );
+			b3ShapeDef csd = b3DefaultShapeDef();
+			csd.density = 1.0f;
+			csd.baseMaterial.friction = 0.0f;
+			b3Capsule cap = { { -0.45f, 0.0f, 0.0f }, { 0.45f, 0.0f, 0.0f }, r };
+			b3CreateCapsuleShape( b, &csd, &cap );
+			for ( int step = 0; step < 30; ++step )
+			{
+				b3World_Step( w, 1.0f / 60.0f, 4 );
+				b3Pos bp = b3Body_GetPosition( b );
+				float vy = b3AbsFloat( b3Body_GetLinearVelocity( b ).y );
+				if ( bp.x < 5.8 && bp.z < 5.8 && vy > maxAbsVy )
+				{
+					maxAbsVy = vy;
+					if ( vy >= 0.005f )
+					{
+						printf( "  seam pop speed=%.0f step=%d p=(%.3f,%.3f,%.3f) vy=%.5f\n",
+								speeds[sp], step, bp.x, bp.y, bp.z, vy );
+					}
+				}
+			}
+			b3DestroyBody( b );
+		}
+		ENSURE( maxAbsVy < 0.005f );
+		b3DestroyWorld( w );
+	}
+
+	// 6. Deep-burial 3-point [c1, mid, c2] escape for a long spear capsule whose tip is buried
+	//    inside a BRICK_FULL interior brick while midpoint sits in air.
+	{
+		b3VoxelDef blockDef = b3DefaultVoxelDef();
+		blockDef.cellSize = 0.1f;
+		blockDef.cellCountX = 24;
+		blockDef.cellCountY = 24;
+		blockDef.cellCountZ = 24;
+		b3VoxelData* block = b3CreateVoxelData( &blockDef );
+		b3VoxelData_FillBox( block, 0, 0, 0, 24, 24, 24, true );
+
+		// Make interior brick (1,1,1) surrounded by solid bricks (surfaceBrickCount == 0 inside),
+		// with center1 at (1.2, 1.2, 1.2) buried inside BRICK_FULL while center2 extends to y = 3.0 (air).
+		b3Shape spear = { 0 };
+		spear.type = b3_capsuleShape;
+		spear.capsule.center1 = (b3Vec3){ 0.0f, -0.90f, 0.0f };
+		spear.capsule.center2 = (b3Vec3){ 0.0f, 0.90f, 0.0f };
+		spear.capsule.radius = 0.0205f;
+		b3Transform xf = { .p = { 1.2f, 2.0f, 1.2f }, .q = b3Quat_identity };
+		// Test via a solid interior slab with halo-shielded faces so c1 is inside BRICK_FULL and c2/mid are outside.
+		b3VoxelDef haloBlockDef = b3DefaultVoxelDef();
+		haloBlockDef.cellSize = 0.1f;
+		haloBlockDef.cellCountX = 16;
+		haloBlockDef.cellCountY = 16;
+		haloBlockDef.cellCountZ = 16;
+		b3VoxelData* haloBlock = b3CreateVoxelData( &haloBlockDef );
+		b3VoxelBox fillAll = { -1, -1, -1, 17, 17, 17, 1, 0 };
+		b3VoxelData_FillBoxes( haloBlock, &fillAll, 1 );
+		ENSURE( haloBlock->surfaceBrickCount == 0 );
+
+		b3Transform buriedXf = { .p = { 0.8f, 2.0f, 0.8f }, .q = b3Quat_identity };
+		// c1 = (0.8, 1.1, 0.8) buried inside haloBlock; mid = (0.8, 2.0, 0.8) in air; c2 = (0.8, 2.9, 0.8) in air.
+		b3Manifold ms[B3_MAX_MANIFOLDS];
+		int mc = b3CollideVoxelAndShape( ms, B3_MAX_MANIFOLDS, haloBlock, &spear, buriedXf, true );
+		ENSURE( mc == 1 );
+		ENSURE( ms[0].pointCount == 1 );
+		ENSURE( ms[0].points[0].separation < -0.5f );
+
+		// Also verify b3ComputeVoxelManifolds does not early-reject buried tip when midpoint is in air.
+		b3WorldDef wd = b3DefaultWorldDef();
+		b3WorldId w = b3CreateWorld( &wd );
+		b3BodyDef sb = b3DefaultBodyDef();
+		b3BodyId gb = b3CreateBody( w, &sb );
+		b3ShapeDef sd = b3DefaultShapeDef();
+		b3CreateVoxelShape( gb, &sd, haloBlock );
+		b3BodyDef db = b3DefaultBodyDef();
+		db.type = b3_dynamicBody;
+		db.position = (b3Pos){ 0.8, 2.0, 0.8 };
+		b3BodyId cb = b3CreateBody( w, &db );
+		b3ShapeDef csd = b3DefaultShapeDef();
+		csd.density = 1.0f;
+		b3CreateCapsuleShape( cb, &csd, &spear.capsule );
+		b3World_Step( w, 1.0f / 60.0f, 1 );
+		b3Pos afterP = b3Body_GetPosition( cb );
+		ENSURE( afterP.y > 2.0 || b3Length( b3Body_GetLinearVelocity( cb ) ) > 0.01f );
+		b3DestroyWorld( w );
+
+		// 7. b3ShapeCastVoxel t == 0 reports tip's overlapping cell (15, 7, 10), not centroid's air cell (15, 16, 10).
+		b3Vec3 tipPts[2] = { { 1.55f, 0.78f, 1.05f }, { 1.55f, 2.58f, 1.05f } };
+		b3ShapeCastInput castIn = { 0 };
+		castIn.proxy = (b3ShapeProxy){ tipPts, 2, 0.0205f };
+		castIn.translation = (b3Vec3){ 0.0f, -0.5f, 0.0f };
+		castIn.maxFraction = 1.0f;
+		b3CastOutput castOut = b3ShapeCastVoxel( floorData, &castIn );
+		ENSURE( castOut.hit );
+		ENSURE( castOut.fraction == 0.0f );
+		int ox = -1, oy = -1, oz = -1, ofc = -1;
+		ENSURE( b3UnpackVoxelHit( floorData, castOut.triangleIndex, &ox, &oy, &oz, &ofc ) );
+		ENSURE( ox == 15 && oy == 7 && oz == 10 );
+		ENSURE( castOut.point.y <= 0.81f );
+
+		B3_UNUSED( xf );
+		b3DestroyVoxelData( haloBlock );
+		b3DestroyVoxelData( block );
+	}
+
+	// 8. b3VoxelTimeOfImpact stops a fast nose-down capsule starting in speculative tip touch against 1-cell floor.
+	{
+		b3Shape spear = { 0 };
+		spear.type = b3_capsuleShape;
+		spear.capsule.center1 = (b3Vec3){ 0.0f, -0.89f, 0.0f };
+		spear.capsule.center2 = (b3Vec3){ 0.0f, 0.89f, 0.0f };
+		spear.capsule.radius = 0.0205f;
+		b3Sweep sweepA = { b3Vec3_zero, b3Vec3_zero, b3Vec3_zero, b3Quat_identity, b3Quat_identity };
+		// Tip center starts at y = 0.822 (2 mm speculative gap above floorTop = 0.80), moving -0.50 m down.
+		b3Sweep sweepB = { b3Vec3_zero, { 3.2f, 0.822f + 0.89f, 3.2f }, { 3.2f, 0.822f + 0.89f - 0.50f, 3.2f },
+						   b3Quat_identity, b3Quat_identity };
+		b3TOIOutput toi = b3VoxelTimeOfImpact( floorData, &spear, &sweepA, &sweepB, 1.0f );
+		ENSURE( toi.fraction < 1.0f );
+		ENSURE( toi.point.y >= floorTop - 0.01f );
+	}
+
+	// 9. Capsule vs dynamic b3_voxelShape (falling log).
+	{
+		b3WorldDef wd = b3DefaultWorldDef();
+		wd.gravity = (b3Vec3){ 0.0f, -9.81f, 0.0f };
+		b3WorldId w = b3CreateWorld( &wd );
+		b3BodyDef sb = b3DefaultBodyDef();
+		b3BodyId g = b3CreateBody( w, &sb );
+		b3ShapeDef sd = b3DefaultShapeDef();
+		b3CreateVoxelShape( g, &sd, floorData );
+
+		b3VoxelDef logDef = b3DefaultVoxelDef();
+		logDef.cellSize = 0.1f;
+		logDef.cellCountX = 8;
+		logDef.cellCountY = 4;
+		logDef.cellCountZ = 20;
+		logDef.origin = (b3Vec3){ -0.4f, -0.2f, -1.0f };
+		b3VoxelData* logData = b3CreateVoxelData( &logDef );
+		b3VoxelData_FillBox( logData, 0, 0, 0, 8, 4, 20, true );
+		b3BodyDef lb = b3DefaultBodyDef();
+		lb.type = b3_dynamicBody;
+		lb.position = (b3Pos){ 3.2, floorTop + 0.2, 3.2 };
+		b3BodyId logBody = b3CreateBody( w, &lb );
+		b3ShapeDef lsd = b3DefaultShapeDef();
+		lsd.density = 500.0f;
+		b3CreateVoxelShape( logBody, &lsd, logData );
+		b3DestroyVoxelData( logData );
+
+		b3BodyDef cb = b3DefaultBodyDef();
+		cb.type = b3_dynamicBody;
+		cb.position = (b3Pos){ 3.2, floorTop + 0.85, 3.2 };
+		cb.rotation = b3MakeQuatFromAxisAngle( (b3Vec3){ 1.0f, 0.0f, 0.0f }, 0.35f );
+		b3BodyId capBody = b3CreateBody( w, &cb );
+		b3ShapeDef csd = b3DefaultShapeDef();
+		csd.density = 2.0f;
+		b3Capsule cap = { { 0.0f, 0.0f, -0.55f }, { 0.0f, 0.0f, 0.55f }, 0.02f };
+		b3CreateCapsuleShape( capBody, &csd, &cap );
+
+		for ( int s = 0; s < 120; ++s )
+		{
+			b3World_Step( w, 1.0f / 60.0f, 4 );
+		}
+		b3Pos cp = b3Body_GetPosition( capBody );
+		b3Pos lp = b3Body_GetPosition( logBody );
+		ENSURE( cp.y >= lp.y + 0.18 );
+		b3DestroyWorld( w );
+	}
+
+	b3DestroyVoxelData( floorData );
+	return 0;
+}
+
 int VoxelTest( void )
 {
 	RUN_SUBTEST( TestBrickPoolAndHalo );
@@ -2473,5 +2856,6 @@ int VoxelTest( void )
 	RUN_SUBTEST( TestFillBoxesSetCellsSkipAndBuriedQuery );
 	RUN_SUBTEST( TestBoxVsVoxelMatchesGeneralHull );
 	RUN_SUBTEST( TestThinVoxelSlabToiStopsOnThinRoof );
+	RUN_SUBTEST( TestCapsuleVsVoxelAnalytical );
 	return 0;
 }
