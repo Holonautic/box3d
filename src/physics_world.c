@@ -4205,6 +4205,17 @@ void b3World_Explode( b3WorldId worldId, const b3ExplosionDef* explosionDef )
 	world->locked = false;
 }
 
+int b3World_GetStaticProxyCount( b3WorldId worldId )
+{
+	b3World* world = b3GetUnlockedWorldFromId( worldId );
+	if ( world == NULL )
+	{
+		return 0;
+	}
+
+	return b3DynamicTree_GetProxyCount( world->broadPhase.trees + b3_staticBody );
+}
+
 void b3World_RebuildStaticTree( b3WorldId worldId )
 {
 	b3World* world = b3GetUnlockedWorldFromId( worldId );

@@ -300,6 +300,9 @@ B3_API b3Profile b3World_GetProfile( b3WorldId worldId );
 /// Get world counters and sizes
 B3_API b3Counters b3World_GetCounters( b3WorldId worldId );
 
+/// Get the number of proxies in the static broad-phase tree
+B3_API int b3World_GetStaticProxyCount( b3WorldId worldId );
+
 /// Get max capacity. This can be used with b3WorldDef to avoid run-time allocations and copies
 B3_API b3Capacity b3World_GetMaxCapacity( b3WorldId worldId );
 
