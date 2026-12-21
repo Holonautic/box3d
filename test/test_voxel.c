@@ -2716,26 +2716,35 @@ static int TestCapsuleVsVoxelAnalytical( void )
 		spear.capsule.center2 = (b3Vec3){ 0.0f, 0.90f, 0.0f };
 		spear.capsule.radius = 0.0205f;
 		b3Transform xf = { .p = { 1.2f, 2.0f, 1.2f }, .q = b3Quat_identity };
-		// Test via a solid interior slab with halo-shielded faces so c1 is inside BRICK_FULL and c2/mid are outside.
+		// Test via a solid interior slab with halo-shielded faces near c1 AND a distant exposed
+		// surface brick elsewhere (surfaceBrickCount > 0) so b3VoxelHasContactCandidateInBox's
+		// !hasCand && hasSolid capsule endpoint fallback is actually exercised in both
+		// physics_world.c and b3ComputeVoxelManifolds.
 		b3VoxelDef haloBlockDef = b3DefaultVoxelDef();
 		haloBlockDef.cellSize = 0.1f;
-		haloBlockDef.cellCountX = 16;
-		haloBlockDef.cellCountY = 16;
-		haloBlockDef.cellCountZ = 16;
+		haloBlockDef.cellCountX = 24;
+		haloBlockDef.cellCountY = 24;
+		haloBlockDef.cellCountZ = 24;
 		b3VoxelData* haloBlock = b3CreateVoxelData( &haloBlockDef );
-		b3VoxelBox fillAll = { -1, -1, -1, 17, 17, 17, 1, 0 };
+		b3VoxelBox fillAll = { -1, -1, -1, 25, 25, 25, 1, 0 };
 		b3VoxelData_FillBoxes( haloBlock, &fillAll, 1 );
-		ENSURE( haloBlock->surfaceBrickCount == 0 );
+		b3VoxelEdit cavity = { 23, 23, 23, 0, 0 };
+		b3VoxelData_SetCells( haloBlock, &cavity, 1 );
+		// Brick (2,2,2) becomes a pool brick, so b3VoxUpdateBrickFlags conservatively marks
+		// (2,2,2) and its 3 interior FULL neighbors (1,2,2), (2,1,2), (2,2,1) as surface bricks;
+		// brick (0,2,0) containing c1 remains an interior non-surface BRICK_FULL brick.
+		ENSURE( haloBlock->surfaceBrickCount > 0 && haloBlock->surfaceBrickCount <= 4 );
+		ENSURE( !b3VoxelBitTest( haloBlock->surfaceBricks, b3VoxelBrickBitIndex( haloBlock, 0, 2, 0 ) ) );
 
-		b3Transform buriedXf = { .p = { 0.8f, 2.0f, 0.8f }, .q = b3Quat_identity };
-		// c1 = (0.8, 1.1, 0.8) buried inside haloBlock; mid = (0.8, 2.0, 0.8) in air; c2 = (0.8, 2.9, 0.8) in air.
+		b3Transform buriedXf = { .p = { 0.4f, 2.7f, 0.4f }, .q = b3Quat_identity };
+		// c1 = (0.4, 1.8, 0.4) buried inside BRICK_FULL (0,2,0); mid = (0.4, 2.7, 0.4) in air; c2 = (0.4, 3.6, 0.4) in air.
 		b3Manifold ms[B3_MAX_MANIFOLDS];
 		int mc = b3CollideVoxelAndShape( ms, B3_MAX_MANIFOLDS, haloBlock, &spear, buriedXf, true );
 		ENSURE( mc == 1 );
 		ENSURE( ms[0].pointCount == 1 );
 		ENSURE( ms[0].points[0].separation < -0.5f );
 
-		// Also verify b3ComputeVoxelManifolds does not early-reject buried tip when midpoint is in air.
+		// Also verify b3World_Step + b3ComputeVoxelManifolds do not early-reject buried tip when midpoint is in air.
 		b3WorldDef wd = b3DefaultWorldDef();
 		b3WorldId w = b3CreateWorld( &wd );
 		b3BodyDef sb = b3DefaultBodyDef();
@@ -2744,14 +2753,14 @@ static int TestCapsuleVsVoxelAnalytical( void )
 		b3CreateVoxelShape( gb, &sd, haloBlock );
 		b3BodyDef db = b3DefaultBodyDef();
 		db.type = b3_dynamicBody;
-		db.position = (b3Pos){ 0.8, 2.0, 0.8 };
+		db.position = (b3Pos){ 0.4, 2.7, 0.4 };
 		b3BodyId cb = b3CreateBody( w, &db );
 		b3ShapeDef csd = b3DefaultShapeDef();
 		csd.density = 1.0f;
 		b3CreateCapsuleShape( cb, &csd, &spear.capsule );
 		b3World_Step( w, 1.0f / 60.0f, 1 );
 		b3Pos afterP = b3Body_GetPosition( cb );
-		ENSURE( afterP.y > 2.0 || b3Length( b3Body_GetLinearVelocity( cb ) ) > 0.01f );
+		ENSURE( afterP.y > 2.7 || b3Length( b3Body_GetLinearVelocity( cb ) ) > 0.01f );
 		b3DestroyWorld( w );
 
 		// 7. b3ShapeCastVoxel t == 0 reports tip's overlapping cell (15, 7, 10), not centroid's air cell (15, 16, 10).
@@ -2833,6 +2842,233 @@ static int TestCapsuleVsVoxelAnalytical( void )
 		b3Pos cp = b3Body_GetPosition( capBody );
 		b3Pos lp = b3Body_GetPosition( logBody );
 		ENSURE( cp.y >= lp.y + 0.18 );
+		b3DestroyWorld( w );
+	}
+
+	// 10. Exhaustive overhang sweep across cliff edge, 1-cell thin roof edge, and stair step:
+	//     zero mutual-yield mc == 0 holes for any intersecting capsule pose (6,000+ poses).
+	{
+		b3VoxelDef ovDef = b3DefaultVoxelDef();
+		ovDef.cellSize = 0.1f;
+		ovDef.cellCountX = 24;
+		ovDef.cellCountY = 16;
+		ovDef.cellCountZ = 24;
+		b3VoxelData* ovData = b3CreateVoxelData( &ovDef );
+		b3VoxelBox ovBoxes[2] = {
+			{ 4, 7, 4, 14, 8, 20, 1, 0 }, // 1-cell thin roof/cliff slab x=[0.4..1.4], y=[0.7..0.8], z=[0.4..2.0]
+			{ 4, 8, 4, 10, 9, 20, 1, 0 }, // 1-cell stair step on x=[0.4..1.0], y=[0.8..0.9]
+		};
+		b3VoxelData_FillBoxes( ovData, ovBoxes, 2 );
+
+		const float xs[] = { 0.36f, 0.38f, 0.40f, 0.42f, 0.96f, 0.98f, 1.00f, 1.02f, 1.36f, 1.38f, 1.40f, 1.42f };
+		const float ys[] = { 0.68f, 0.72f, 0.75f, 0.78f, 0.80f, 0.83f, 0.87f, 0.90f };
+		const float pitches[] = { -75.0f, -45.0f, -15.0f, 0.0f, 15.0f, 45.0f, 75.0f };
+		const float yaws[] = { 0.0f, 30.0f, 60.0f, 90.0f };
+		const float radii[] = { 0.005f, 0.0205f, 0.035f };
+		int checked = 0;
+		int holes = 0;
+		b3AABB roofBox = { { 0.4f, 0.7f, 0.4f }, { 1.4f, 0.8f, 2.0f } };
+		b3AABB stepBox = { { 0.4f, 0.8f, 0.4f }, { 1.0f, 0.9f, 2.0f } };
+		for ( int ri = 0; ri < ARRAY_COUNT( radii ); ++ri )
+		{
+			float r = radii[ri];
+			float halfSeg = ( ri == 0 ) ? 0.05f : 0.25f;
+			b3Shape capShape = { 0 };
+			capShape.type = b3_capsuleShape;
+			capShape.capsule = (b3Capsule){ { -halfSeg, 0.0f, 0.0f }, { halfSeg, 0.0f, 0.0f }, r };
+			for ( int xi = 0; xi < ARRAY_COUNT( xs ); ++xi )
+			{
+				for ( int yi = 0; yi < ARRAY_COUNT( ys ); ++yi )
+				{
+					for ( int pi = 0; pi < ARRAY_COUNT( pitches ); ++pi )
+					{
+						for ( int wi = 0; wi < ARRAY_COUNT( yaws ); ++wi )
+						{
+							b3Quat qz = b3MakeQuatFromAxisAngle( (b3Vec3){ 0.0f, 0.0f, 1.0f }, pitches[pi] * 0.0174532925f );
+							b3Quat qy = b3MakeQuatFromAxisAngle( (b3Vec3){ 0.0f, 1.0f, 0.0f }, yaws[wi] * 0.0174532925f );
+							b3Transform xf = { .p = { xs[xi], ys[yi], 1.2f }, .q = b3MulQuat( qy, qz ) };
+							b3Vec3 c1 = b3TransformPoint( xf, capShape.capsule.center1 );
+							b3Vec3 c2 = b3TransformPoint( xf, capShape.capsule.center2 );
+							b3Vec3 sPt, bPt;
+							float dRoof = b3VoxelSegmentToAABB( c1, c2, roofBox, &sPt, &bPt );
+							float dStep = b3VoxelSegmentToAABB( c1, c2, stepBox, &sPt, &bPt );
+							if ( b3MinFloat( dRoof, dStep ) > r - 1.0e-3f )
+							{
+								continue;
+							}
+							checked++;
+							b3Manifold ms[B3_MAX_MANIFOLDS];
+							int mc = b3CollideVoxelAndShape( ms, B3_MAX_MANIFOLDS, ovData, &capShape, xf, true );
+							if ( mc == 0 )
+							{
+								if ( holes < 5 )
+								{
+									printf( "  overhang hole r=%.3f p=(%.2f,%.2f,1.2) pitch=%.0f yaw=%.0f dR=%.4f dS=%.4f\n",
+											r, xs[xi], ys[yi], pitches[pi], yaws[wi], dRoof, dStep );
+								}
+								holes++;
+							}
+						}
+					}
+				}
+			}
+		}
+		ENSURE( checked > 4000 );
+		ENSURE( holes == 0 );
+		b3DestroyVoxelData( ovData );
+	}
+
+	// 11. Doorway lintel underside: capsule in air below a 1-cell lintel brushing wall corner
+	//     must never emit a phantom deep +Y contact pushing up through the lintel.
+	{
+		b3VoxelDef dDef = b3DefaultVoxelDef();
+		dDef.cellSize = 0.1f;
+		dDef.cellCountX = 24;
+		dDef.cellCountY = 24;
+		dDef.cellCountZ = 24;
+		b3VoxelData* dData = b3CreateVoxelData( &dDef );
+		b3VoxelBox lintelBoxes[3] = {
+			{ 4, 0, 8, 9, 12, 12, 1, 0 },  // left pillar
+			{ 15, 0, 8, 20, 12, 12, 1, 0 }, // right pillar
+			{ 4, 12, 8, 20, 13, 12, 1, 0 }, // 1-cell lintel y=[1.2..1.3], z=[0.8..1.2]
+		};
+		b3VoxelData_FillBoxes( dData, lintelBoxes, 3 );
+		b3Shape capShape = { 0 };
+		capShape.type = b3_capsuleShape;
+		capShape.capsule = (b3Capsule){ { -0.25f, 0.0f, 0.0f }, { 0.25f, 0.0f, 0.0f }, 0.025f };
+		// Positioned in open air beneath the lintel bottom (y=1.20) near its front face (z=1.20).
+		for ( int i = 0; i < 9; ++i )
+		{
+			float y = 1.15f + (float)i * 0.005f;
+			float z = 1.21f;
+			b3Transform xf = {
+				.p = { 1.2f, y, z },
+				.q = b3MakeQuatFromAxisAngle( (b3Vec3){ 0.0f, 0.0f, 1.0f }, 0.25f ),
+			};
+			b3Manifold ms[B3_MAX_MANIFOLDS];
+			int mc = b3CollideVoxelAndShape( ms, B3_MAX_MANIFOLDS, dData, &capShape, xf, true );
+			for ( int mi = 0; mi < mc; ++mi )
+			{
+				ENSURE( ms[mi].normal.y < 0.5f );
+				for ( int pi = 0; pi < ms[mi].pointCount; ++pi )
+				{
+					ENSURE( ms[mi].points[pi].separation > -0.06f );
+				}
+			}
+		}
+		b3DestroyVoxelData( dData );
+	}
+
+	// 12. Long spear approaching narrow 1-cell beam off-center (neither c1, mid, nor c2 inside beam) at 36 Hz.
+	{
+		b3VoxelDef bDef = b3DefaultVoxelDef();
+		bDef.cellSize = 0.1f;
+		bDef.cellCountX = 32;
+		bDef.cellCountY = 16;
+		bDef.cellCountZ = 32;
+		b3VoxelData* beamData = b3CreateVoxelData( &bDef );
+		b3VoxelBox beam = { 0, 7, 15, 32, 8, 16, 1, 0 }; // 1-cell x 1-cell beam at y=[0.7..0.8], z=[1.5..1.6]
+		b3VoxelData_FillBoxes( beamData, &beam, 1 );
+
+		b3Shape spear = { 0 };
+		spear.type = b3_capsuleShape;
+		spear.capsule = (b3Capsule){ { 0.0f, 0.0f, -0.89f }, { 0.0f, 0.0f, 0.89f }, 0.0205f };
+		// Horizontal spear spanning z=[0.66..2.44] whose y=0.785 sits strictly below beam top (0.80)
+		// with c1, mid (z=1.55? shift off-center by +0.35 so mid=1.90 is in air!) all outside the beam.
+		b3Transform offCenter = { .p = { 1.6f, 0.785f, 1.90f }, .q = b3Quat_identity };
+		b3Manifold ms[B3_MAX_MANIFOLDS];
+		int mc = b3CollideVoxelAndShape( ms, B3_MAX_MANIFOLDS, beamData, &spear, offCenter, true );
+		ENSURE( mc >= 1 );
+		ENSURE( ms[0].normal.y > 0.99f );
+
+		// Dynamic 36 Hz drop across the narrow beam off-center (fixed rotation so it stays horizontal
+		// over the beam without teetering off): must stop on the beam and never tunnel below y=0.80.
+		b3WorldDef wd = b3DefaultWorldDef();
+		wd.gravity = (b3Vec3){ 0.0f, -9.81f, 0.0f };
+		b3WorldId w = b3CreateWorld( &wd );
+		b3BodyDef sb = b3DefaultBodyDef();
+		b3BodyId gb = b3CreateBody( w, &sb );
+		b3ShapeDef sd = b3DefaultShapeDef();
+		b3CreateVoxelShape( gb, &sd, beamData );
+		b3BodyDef db = b3DefaultBodyDef();
+		db.type = b3_dynamicBody;
+		db.fixedRotation = true;
+		db.position = (b3Pos){ 1.6, 0.90, 1.90 };
+		db.linearVelocity = (b3Vec3){ 0.0f, -4.0f, 0.0f };
+		b3BodyId sbBody = b3CreateBody( w, &db );
+		b3ShapeDef csd = b3DefaultShapeDef();
+		csd.density = 1.0f;
+		b3CreateCapsuleShape( sbBody, &csd, &spear.capsule );
+		for ( int s = 0; s < 36; ++s )
+		{
+			b3World_Step( w, 1.0f / 36.0f, 4 );
+			ENSURE( b3Body_GetPosition( sbBody ).y >= 0.80 );
+		}
+		// Free-rotating off-center spear must still catch the beam and arrest downward speed on impact.
+		db.fixedRotation = false;
+		b3BodyId freeBody = b3CreateBody( w, &db );
+		b3CreateCapsuleShape( freeBody, &csd, &spear.capsule );
+		float minImpactVy = -10.0f;
+		for ( int s = 0; s < 4; ++s )
+		{
+			b3World_Step( w, 1.0f / 36.0f, 4 );
+			float vy = b3Body_GetLinearVelocity( freeBody ).y;
+			if ( vy > minImpactVy )
+			{
+				minImpactVy = vy;
+			}
+		}
+		ENSURE( minImpactVy > -2.0f );
+		b3DestroyWorld( w );
+		b3DestroyVoxelData( beamData );
+	}
+
+	// 13. Thin r = 5 mm CookingStick TOI starting <= 1.25 mm above 1-cell floor must not tunnel.
+	{
+		b3Shape stick = { 0 };
+		stick.type = b3_capsuleShape;
+		stick.capsule = (b3Capsule){ { 0.0f, -0.05f, 0.0f }, { 0.0f, 0.05f, 0.0f }, 0.005f };
+		b3Sweep sweepA = { b3Vec3_zero, b3Vec3_zero, b3Vec3_zero, b3Quat_identity, b3Quat_identity };
+		const float gaps[] = { 0.0002f, 0.0005f, 0.0010f, 0.00125f, 0.0020f };
+		for ( int gi = 0; gi < ARRAY_COUNT( gaps ); ++gi )
+		{
+			float tipCenterY = floorTop + 0.005f + gaps[gi];
+			b3Sweep sweepB = { b3Vec3_zero, { 3.2f, tipCenterY + 0.05f, 3.2f },
+							   { 3.2f, tipCenterY + 0.05f - 0.50f, 3.2f }, b3Quat_identity, b3Quat_identity };
+			b3TOIOutput toi = b3VoxelTimeOfImpact( floorData, &stick, &sweepA, &sweepB, 1.0f );
+			ENSURE( toi.fraction > 0.0f && toi.fraction < 0.05f );
+			ENSURE( toi.point.y >= floorTop - 0.001f );
+		}
+	}
+
+	// 14. Voxel material rollingResistance is honored (matching contact.c:770) so smooth
+	//     capsules settle laterally on floors with non-zero rollingResistance.
+	{
+		b3WorldDef wd = b3DefaultWorldDef();
+		wd.gravity = (b3Vec3){ 0.0f, -9.81f, 0.0f };
+		b3WorldId w = b3CreateWorld( &wd );
+		b3BodyDef sb = b3DefaultBodyDef();
+		b3BodyId g = b3CreateBody( w, &sb );
+		b3ShapeDef sd = b3DefaultShapeDef();
+		sd.baseMaterial.friction = 0.8f;
+		sd.baseMaterial.rollingResistance = 0.1f;
+		b3CreateVoxelShape( g, &sd, floorData );
+		b3BodyDef db = b3DefaultBodyDef();
+		db.type = b3_dynamicBody;
+		db.position = (b3Pos){ 1.6, floorTop + 0.0075, 3.2 };
+		db.linearVelocity = (b3Vec3){ 0.8f, 0.0f, 0.0f };
+		b3BodyId pencil = b3CreateBody( w, &db );
+		b3ShapeDef csd = b3DefaultShapeDef();
+		csd.density = 1.0f;
+		csd.baseMaterial.friction = 0.8f;
+		csd.baseMaterial.rollingResistance = 0.0f;
+		b3Capsule cap = { { 0.0f, 0.0f, -0.05f }, { 0.0f, 0.0f, 0.05f }, 0.0075f };
+		b3CreateCapsuleShape( pencil, &csd, &cap );
+		for ( int s = 0; s < 120; ++s )
+		{
+			b3World_Step( w, 1.0f / 60.0f, 4 );
+		}
+		ENSURE( b3Length( b3Body_GetLinearVelocity( pencil ) ) < 0.05f );
 		b3DestroyWorld( w );
 	}
 

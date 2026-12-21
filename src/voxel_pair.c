@@ -626,6 +626,7 @@ static bool b3CommitVoxelContact( b3World* world, b3Contact* contact, const b3Sh
 	{
 		float friction = 0.0f;
 		float restitution = 0.0f;
+		float maxRollingResistance = 0.0f;
 		float samples = 0.0f;
 		b3Vec3 sumTanOther = b3Vec3_zero;
 		b3Transform xfRefToOther = b3InvMulWorldTransforms( xfOther, xfRef );
@@ -654,6 +655,7 @@ static bool b3CommitVoxelContact( b3World* world, b3Contact* contact, const b3Sh
 				}
 				friction += world->frictionCallback( mv.friction, mv.userMaterialId, mo.friction, mo.userMaterialId );
 				restitution += world->restitutionCallback( mv.restitution, mv.userMaterialId, mo.restitution, mo.userMaterialId );
+				maxRollingResistance = b3MaxFloat( maxRollingResistance, b3MaxFloat( mv.rollingResistance, mo.rollingResistance ) );
 				tangentVoxel = b3Add( tangentVoxel, mv.tangentVelocity );
 				sumTanOther = b3Add( sumTanOther, mo.tangentVelocity );
 				samples += 1.0f;
@@ -662,6 +664,7 @@ static bool b3CommitVoxelContact( b3World* world, b3Contact* contact, const b3Sh
 		float invS = samples > 0.0f ? ( 1.0f / samples ) : 1.0f;
 		contact->friction = friction * invS;
 		contact->restitution = restitution * invS;
+		contact->rollingResistance = maxRollingResistance * radiusB;
 		tangentVoxel = b3MulSV( invS, tangentVoxel );
 		tangentOther = b3MulSV( invS, sumTanOther );
 	}
@@ -671,13 +674,13 @@ static bool b3CommitVoxelContact( b3World* world, b3Contact* contact, const b3Sh
 													 matOther[0].userMaterialId );
 		contact->restitution = world->restitutionCallback( matVoxel[0].restitution, matVoxel[0].userMaterialId,
 														   matOther[0].restitution, matOther[0].userMaterialId );
+		contact->rollingResistance = b3MaxFloat( matVoxel[0].rollingResistance, matOther[0].rollingResistance ) * radiusB;
 		tangentVoxel = matVoxel[0].tangentVelocity;
 	}
 
 	b3Vec3 tvRef = b3RotateVector( xfRef.q, tangentVoxel );
 	b3Vec3 tvOther = b3RotateVector( xfOther.q, tangentOther );
 	contact->tangentVelocity = voxelIsA ? b3Sub( tvRef, tvOther ) : b3Sub( tvOther, tvRef );
-	contact->rollingResistance = matOther[0].rollingResistance * radiusB;
 
 	if ( world->preSolveFcn != NULL && ( contact->flags & b3_simEnablePreSolveEvents ) != 0 )
 	{
@@ -859,23 +862,21 @@ bool b3ComputeVoxelManifolds( b3World* world, b3Contact* contact, const b3Shape*
 	const float specDist = enableSpeculative ? B3_SPECULATIVE_DISTANCE : 0.0f;
 	bool validQueryBox = false;
 	b3AABB qBox = b3VoxelQueryBoxForShape( shapeB, xfBtoA, specDist, &validQueryBox );
-	bool hasCand = b3VoxelHasContactCandidateInBox( shapeA->voxel, qBox );
-	if ( !hasCand && shapeB->type == b3_capsuleShape && b3VoxelHasSolidInBox( shapeA->voxel, qBox ) )
+	if ( !validQueryBox )
 	{
-		const b3VoxelData* data = shapeA->voxel;
-		float invH = data->invCellSize;
-		b3Vec3 c1 = b3TransformPoint( xfBtoA, shapeB->capsule.center1 );
-		b3Vec3 c2 = b3TransformPoint( xfBtoA, shapeB->capsule.center2 );
-		hasCand = b3VoxelGetCellInterior( data,
-										  (int)floorf( ( c1.x - data->origin.x ) * invH ),
-										  (int)floorf( ( c1.y - data->origin.y ) * invH ),
-										  (int)floorf( ( c1.z - data->origin.z ) * invH ) ) ||
-				  b3VoxelGetCellInterior( data,
-										  (int)floorf( ( c2.x - data->origin.x ) * invH ),
-										  (int)floorf( ( c2.y - data->origin.y ) * invH ),
-										  (int)floorf( ( c2.z - data->origin.z ) * invH ) );
+		if ( contact->manifoldCount > 0 )
+		{
+			b3ResizeContactManifolds( world, contact, 0 );
+		}
+		return false;
 	}
-	if ( !validQueryBox || !hasCand )
+	bool hasSolid = false;
+	bool hasCand = b3VoxelHasContactCandidateInBox( shapeA->voxel, qBox, &hasSolid );
+	if ( !hasCand && hasSolid && shapeB->type == b3_capsuleShape )
+	{
+		hasCand = b3VoxelCapsuleEndpointsInterior( shapeA->voxel, &shapeB->capsule, xfBtoA );
+	}
+	if ( !hasCand )
 	{
 		if ( contact->manifoldCount > 0 )
 		{
@@ -938,7 +939,7 @@ bool b3ComputeVoxelPairManifolds( b3World* world, b3Contact* contact, const b3Sh
 	const float specDist = enableSpeculative ? B3_SPECULATIVE_DISTANCE : 0.0f;
 
 	b3AABB qBox = b3AABB_Inflate( b3AABB_Transform( xfIncToRef, incShape->voxel->tightLocalAABB ), specDist + 1.0e-5f );
-	if ( !b3VoxelHasContactCandidateInBox( refShape->voxel, qBox ) )
+	if ( !b3VoxelHasContactCandidateInBox( refShape->voxel, qBox, NULL ) )
 	{
 		if ( contact->manifoldCount > 0 )
 		{
@@ -997,10 +998,24 @@ int b3CollideVoxelAndShape( b3Manifold* manifolds, int capacity, const b3VoxelDa
 	{
 		return 0;
 	}
-	b3Arena arena = b3CreateArena( 64 * 1024 );
+	_Alignas( B3_ARENA_ALIGNMENT ) char stackBuf[64 * 1024];
+	b3ArenaSharedState shared = { 0 };
+	b3Arena arena = {
+		.memory = stackBuf,
+		.capacity = (int)sizeof( stackBuf ),
+		.index = 0,
+		.shared = &shared,
+	};
 	int count = b3CollideVoxelInternal( manifolds, b3MinInt( capacity, B3_MAX_MANIFOLDS ), data, shapeB, transformBtoA,
 										enableSpeculative, &arena );
-	b3DestroyArena( &arena );
+	for ( int i = 0; i < shared.overflows.count; ++i )
+	{
+		b3Free( shared.overflows.data[i].data, shared.overflows.data[i].size );
+	}
+	if ( shared.overflows.data != NULL )
+	{
+		b3Array_Destroy( shared.overflows );
+	}
 	return count;
 }
 
@@ -1566,6 +1581,8 @@ b3TOIOutput b3VoxelTimeOfImpact( const b3VoxelData* data, const b3Shape* shapeB,
 								// For capsules, probe both endpoints as well as centroid so a long
 								// spear starting in tip touch still stops on its leading end.
 								b3Vec3 probePts[3];
+								b3Vec3 probeStartA[3] = { cap1StartA, c1A, cap2StartA };
+								b3Vec3 probeEndA[3] = { cap1EndA, c2A, cap2EndA };
 								int probeCount = 1;
 								float probeRadius = fallbackRadius + B3_LINEAR_SLOP;
 								if ( isCapsule )
@@ -1612,6 +1629,57 @@ b3TOIOutput b3VoxelTimeOfImpact( const b3VoxelData* data, const b3Shape* shapeB,
 											best = fbOut;
 											best.usedFallback = true;
 											input.maxFraction = fbOut.fraction;
+										}
+									}
+									else if ( fbOut.fraction == 0.0f && isCapsule )
+									{
+										// Thin capsules (r <= B3_LINEAR_SLOP) or tips starting within
+										// 0.25 * B3_LINEAR_SLOP hit b3TimeOfImpact's target floor at t=0.
+										// Run an exact zero-radius endpoint plane crossing against this quad.
+										float d1 = ( b3VoxVecAxisQ( probeStartA[pi], wAxis ) - planeCoord ) * (float)wSign;
+										float d2 = ( b3VoxVecAxisQ( probeEndA[pi], wAxis ) - planeCoord ) * (float)wSign;
+										float rCap = shapeB->capsule.radius;
+										bool skinStop = ( d1 > rCap + 1.0e-5f );
+										float stopOffset = skinStop ? rCap : 0.0f;
+										if ( d1 > stopOffset && d2 <= stopOffset && ( d1 - d2 ) > 1.0e-7f )
+										{
+											float tCross = ( d1 - stopOffset ) / ( d1 - d2 );
+											if ( 0.0f < tCross && tCross < input.maxFraction )
+											{
+												b3Vec3 lp = b3Lerp( probeStartA[pi], probeEndA[pi], tCross );
+												b3Vec3 pQuad = lp;
+												b3VoxSetVecAxisQ( &pQuad, wAxis, planeCoord );
+												float pu = b3VoxVecAxisQ( pQuad, uAxis );
+												float pv = b3VoxVecAxisQ( pQuad, vAxis );
+												if ( pu >= u0 && pu <= u1 && pv >= v0 && pv <= v1 )
+												{
+													int hitC[3];
+													hitC[wAxis] = w;
+													hitC[uAxis] = b3ClampInt( (int)floorf( ( pu - b3VoxVecAxisQ( data->origin, uAxis ) ) * invH ),
+																			  uTile + du0, uTile + du0 + runLen - 1 );
+													hitC[vAxis] = b3ClampInt( (int)floorf( ( pv - b3VoxVecAxisQ( data->origin, vAxis ) ) * invH ),
+																			  vTile + dv, vTile + dv1 - 1 );
+													int sVec[3] = { 0, 0, 0 };
+													sVec[wAxis] = wSign;
+													uint8_t fmask = b3VoxelCellExposedMaskFast( data, hitC[0], hitC[1], hitC[2] );
+													if ( b3VoxelVoronoiActive( data, hitC[0], hitC[1], hitC[2], fmask, sVec[0], sVec[1], sVec[2] ) )
+													{
+														b3Quat qAt = b3NLerp( sweepA->q1, sweepA->q2, tCross );
+														b3Transform xfAt = {
+															.p = b3Sub( b3Lerp( sweepA->c1, sweepA->c2, tCross ),
+																		b3RotateVector( qAt, sweepA->localCenter ) ),
+															.q = qAt,
+														};
+														best = (b3TOIOutput){ 0 };
+														best.state = b3_toiStateHit;
+														best.fraction = tCross;
+														best.point = b3TransformPoint( xfAt, pQuad );
+														best.normal = b3RotateVector( xfAt.q, b3_voxelFaceNormals[d] );
+														best.usedFallback = true;
+														input.maxFraction = tCross;
+													}
+												}
+											}
 										}
 									}
 								}

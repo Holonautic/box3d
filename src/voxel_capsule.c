@@ -427,7 +427,7 @@ static bool b3EmitParallelEdgeManifold( b3VoxelCandList* out, const b3VoxelData*
 // continuous Liang-Barsky 1-2 point face clipping at all tilt angles.
 static void b3CollideCapsuleAndRect( b3VoxelCandList* out, const b3VoxelData* data, b3Vec3 c1, b3Vec3 c2,
 									 b3Vec3 segVec, float segLen, b3Vec3 segDir, float radius,
-									 b3AABB capAABB, bool anySampleSolid, int dirCode, int wAxis, int wSign,
+									 b3AABB capAABB, int dirCode, int wAxis, int wSign,
 									 int uAxis, int vAxis, int w, int u0, int u1, int v0, int v1, float wPlane,
 									 float specDist, float linearSlop )
 {
@@ -457,10 +457,6 @@ static void b3CollideCapsuleAndRect( b3VoxelCandList* out, const b3VoxelData* da
 	float signedBack = (float)wSign * wBack;
 	float faceSep = ( segMinW - signedPlane ) - radius;
 	if ( faceSep > specDist || segMaxW + radius < signedBack - specDist )
-	{
-		return;
-	}
-	if ( !anySampleSolid && segMaxW + radius < signedPlane )
 	{
 		return;
 	}
@@ -533,42 +529,16 @@ static void b3CollideCapsuleAndRect( b3VoxelCandList* out, const b3VoxelData* da
 		return;
 	}
 
-	// Side-face yield checks on perimeter edges that are uniformly convex across the query window.
-	if ( allConvexEdgeMask & B3_RECT_EDGE_NEG_U )
-	{
-		float s = ( uMin - b3MaxFloat( b3VoxVecAxis( c1, uAxis ), b3VoxVecAxis( c2, uAxis ) ) ) - radius;
-		if ( s > faceSep + kTieTol ) return;
-	}
-	if ( allConvexEdgeMask & B3_RECT_EDGE_POS_U )
-	{
-		float s = ( b3MinFloat( b3VoxVecAxis( c1, uAxis ), b3VoxVecAxis( c2, uAxis ) ) - uMax ) - radius;
-		if ( s > faceSep + kTieTol ) return;
-	}
-	if ( allConvexEdgeMask & B3_RECT_EDGE_NEG_V )
-	{
-		float s = ( vMin - b3MaxFloat( b3VoxVecAxis( c1, vAxis ), b3VoxVecAxis( c2, vAxis ) ) ) - radius;
-		if ( s > faceSep + kTieTol ) return;
-	}
-	if ( allConvexEdgeMask & B3_RECT_EDGE_POS_V )
-	{
-		float s = ( b3MinFloat( b3VoxVecAxis( c1, vAxis ), b3VoxVecAxis( c2, vAxis ) ) - vMax ) - radius;
-		if ( s > faceSep + kTieTol ) return;
-	}
-
 	b3Vec3 segPt, slabPt;
 	float dist = b3VoxelSegmentToAABB( c1, c2, slab, &segPt, &slabPt );
 
 	// Regime I: centerline strictly outside slab (all speculative & shallow penetrations < radius).
+	// Canonical axis-dominance on the exact radial normal n owns shared edges unambiguously;
+	// do not run 1D side-face SAT early-returns here or overhanging poses can mutually yield.
 	if ( dist > 1.0e-6f )
 	{
 		float sep = dist - radius;
 		if ( sep > specDist )
-		{
-			return;
-		}
-		float backSep = ( signedBack - segMaxW ) - radius;
-		if ( backSep > sep + kTieTol &&
-			 b3VoxRectOppositeExposed( data, wAxis, wSign, uAxis, vAxis, w, hu0, hu1, hv0, hv1 ) )
 		{
 			return;
 		}
@@ -588,7 +558,13 @@ static void b3CollideCapsuleAndRect( b3VoxelCandList* out, const b3VoxelData* da
 		if ( !b3VoxInRectVoronoiCone( n, wAxis, wSign, uAxis, vAxis, convexEdgeMask ) ||
 			 !b3VoxVerifyPointVoronoi( data, wAxis, wSign, uAxis, vAxis, w, u0, u1, v0, v1, slabPt, n ) )
 		{
-			if ( b3VoxSegmentOverlapsRectUV( c1, c2, uAxis, vAxis, uMin, uMax, vMin, vMax ) && faceSep <= specDist )
+			float nwFront = b3VoxVecAxis( n, wAxis ) * (float)wSign;
+			float backSep = ( signedBack - segMaxW ) - radius;
+			if ( nwFront > 1.0e-4f &&
+				 b3VoxSegmentOverlapsRectUV( c1, c2, uAxis, vAxis, uMin, uMax, vMin, vMax ) &&
+				 faceSep <= specDist &&
+				 !( backSep > faceSep + kTieTol &&
+					b3VoxRectOppositeExposed( data, wAxis, wSign, uAxis, vAxis, w, hu0, hu1, hv0, hv1 ) ) )
 			{
 				b3EmitCapsuleFaceManifold( out, data, c1, c2, segVec, segLen, radius, slab, dirCode, wAxis, wSign, uAxis, vAxis,
 										   w, u0, u1, v0, v1, wPlane, uMin, uMax, vMin, vMax, specDist );
@@ -653,6 +629,29 @@ static void b3CollideCapsuleAndRect( b3VoxelCandList* out, const b3VoxelData* da
 	int bestEdgeA = -1;
 	bool yieldToOtherFace = false;
 
+	// Side-face SAT checks record yieldToOtherFace without early-returning so a
+	// W-dominant edge-cross axis can still win and clear yieldToOtherFace.
+	if ( allConvexEdgeMask & B3_RECT_EDGE_NEG_U )
+	{
+		float s = ( uMin - b3MaxFloat( b3VoxVecAxis( c1, uAxis ), b3VoxVecAxis( c2, uAxis ) ) ) - radius;
+		if ( s > bestSep + kTieTol ) { bestSep = s; yieldToOtherFace = true; }
+	}
+	if ( allConvexEdgeMask & B3_RECT_EDGE_POS_U )
+	{
+		float s = ( b3MinFloat( b3VoxVecAxis( c1, uAxis ), b3VoxVecAxis( c2, uAxis ) ) - uMax ) - radius;
+		if ( s > bestSep + kTieTol ) { bestSep = s; yieldToOtherFace = true; }
+	}
+	if ( allConvexEdgeMask & B3_RECT_EDGE_NEG_V )
+	{
+		float s = ( vMin - b3MaxFloat( b3VoxVecAxis( c1, vAxis ), b3VoxVecAxis( c2, vAxis ) ) ) - radius;
+		if ( s > bestSep + kTieTol ) { bestSep = s; yieldToOtherFace = true; }
+	}
+	if ( allConvexEdgeMask & B3_RECT_EDGE_POS_V )
+	{
+		float s = ( b3MinFloat( b3VoxVecAxis( c1, vAxis ), b3VoxVecAxis( c2, vAxis ) ) - vMax ) - radius;
+		if ( s > bestSep + kTieTol ) { bestSep = s; yieldToOtherFace = true; }
+	}
+
 	int activeEdgeDirs = 0;
 	if ( convexEdgeMask & ( B3_RECT_EDGE_NEG_V | B3_RECT_EDGE_POS_V ) ) activeEdgeDirs |= 1; // U edges
 	if ( convexEdgeMask & ( B3_RECT_EDGE_NEG_U | B3_RECT_EDGE_POS_U ) ) activeEdgeDirs |= 2; // V edges
@@ -664,8 +663,8 @@ static void b3CollideCapsuleAndRect( b3VoxelCandList* out, const b3VoxelData* da
 			continue;
 		}
 		int oAxis = ( ea == 0 ) ? vAxis : uAxis;
-		float bw = b3VoxVecAxis( segVec, wAxis );
-		float bo = b3VoxVecAxis( segVec, oAxis );
+		float bw = b3VoxVecAxis( segDir, wAxis );
+		float bo = b3VoxVecAxis( segDir, oAxis );
 		float cLenSq = bw * bw + bo * bo;
 		if ( cLenSq < 1.0e-6f )
 		{
@@ -841,18 +840,6 @@ void b3GatherVoxelCapsuleCandidates( b3VoxelCandList* out, const b3VoxelData* da
 		return;
 	}
 
-	b3Vec3 mid = b3Lerp( c1, c2, 0.5f );
-	bool anySampleSolid =
-		b3VoxelGetCellHalo( data, (int)floorf( ( c1.x - data->origin.x ) * invH ),
-							(int)floorf( ( c1.y - data->origin.y ) * invH ),
-							(int)floorf( ( c1.z - data->origin.z ) * invH ) ) ||
-		b3VoxelGetCellHalo( data, (int)floorf( ( mid.x - data->origin.x ) * invH ),
-							(int)floorf( ( mid.y - data->origin.y ) * invH ),
-							(int)floorf( ( mid.z - data->origin.z ) * invH ) ) ||
-		b3VoxelGetCellHalo( data, (int)floorf( ( c2.x - data->origin.x ) * invH ),
-							(int)floorf( ( c2.y - data->origin.y ) * invH ),
-							(int)floorf( ( c2.z - data->origin.z ) * invH ) );
-
 	for ( int d = 0; d < 6; ++d )
 	{
 		uint64_t wBits = activeSlices[d];
@@ -888,10 +875,6 @@ void b3GatherVoxelCapsuleCandidates( b3VoxelCandList* out, const b3VoxelData* da
 			float signedPlane = (float)wSign * wPlane;
 			float signedBack = signedPlane - h;
 			if ( ( segMinW - signedPlane ) - radius > specDist || segMaxW + radius < signedBack - specDist )
-			{
-				continue;
-			}
-			if ( !anySampleSolid && segMaxW + radius < signedPlane )
 			{
 				continue;
 			}
@@ -931,7 +914,7 @@ void b3GatherVoxelCapsuleCandidates( b3VoxelCandList* out, const b3VoxelData* da
 							mask[dv] &= ~runMask;
 
 							b3CollideCapsuleAndRect( out, data, c1, c2, segVec, segLen, segDir, radius, capAABB,
-													 anySampleSolid, d, wAxis, wSign, uAxis, vAxis, w, uTile + du0,
+													 d, wAxis, wSign, uAxis, vAxis, w, uTile + du0,
 													 uTile + du0 + runLen, vTile + dv, vTile + dv1, wPlane, specDist,
 													 linearSlop );
 						}

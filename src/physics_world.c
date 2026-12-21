@@ -730,7 +730,14 @@ static void b3CollideTask( int startIndex, int endIndex, int workerIndex, void* 
 				b3Sub( shapeB->aabb.upperBound, transformA.p ),
 			};
 			qBox = b3AABB_Inflate( qBox, pad );
-			if ( !b3VoxelHasContactCandidateInBox( shapeA->voxel, qBox ) )
+			bool hasSolid = false;
+			bool hasCand = b3VoxelHasContactCandidateInBox( shapeA->voxel, qBox, &hasSolid );
+			if ( !hasCand && hasSolid && shapeB->type == b3_capsuleShape )
+			{
+				b3Transform xfBtoA = { b3Sub( transformB.p, transformA.p ), transformB.q };
+				hasCand = b3VoxelCapsuleEndpointsInterior( shapeA->voxel, &shapeB->capsule, xfBtoA );
+			}
+			if ( !hasCand )
 			{
 				contact->flags &= ~( b3_relativeTransformValid | b3_simRecycled | b3_simRecycleHint );
 				continue;

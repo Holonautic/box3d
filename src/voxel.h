@@ -228,15 +228,24 @@ static inline bool b3VoxelGetCellInterior( const b3VoxelData* data, int x, int y
 // Single-pass contact candidate check over qBox: tests surfaceBricks and solidBricks together
 // in one loop, falling back to an interior center-cell check only when !surfHit && solidHit
 // (zero directory/brick reads in open air; never treats adjacent halo cells as embedded).
-static inline bool b3VoxelHasContactCandidateInBox( const b3VoxelData* data, b3AABB qBox )
+static inline bool b3VoxelHasContactCandidateInBox( const b3VoxelData* data, b3AABB qBox, bool* outHasSolid )
 {
+	if ( outHasSolid != NULL )
+	{
+		*outHasSolid = false;
+	}
 	if ( data == NULL || data->solidCellCount <= 0 || !b3AABB_Overlaps( qBox, data->tightLocalAABB ) )
 	{
 		return false;
 	}
 	if ( data->surfaceBrickCount == 0 )
 	{
-		return b3VoxelHasMaskInBox( data, data->solidBricks, qBox );
+		bool hit = b3VoxelHasMaskInBox( data, data->solidBricks, qBox );
+		if ( outHasSolid != NULL )
+		{
+			*outHasSolid = hit;
+		}
+		return hit;
 	}
 
 	float invH = data->invCellSize;
@@ -314,6 +323,10 @@ static inline bool b3VoxelHasContactCandidateInBox( const b3VoxelData* data, b3A
 		}
 	}
 
+	if ( outHasSolid != NULL )
+	{
+		*outHasSolid = ( solidHit != 0ULL );
+	}
 	if ( surfHit != 0ULL )
 	{
 		return true;
@@ -327,6 +340,21 @@ static inline bool b3VoxelHasContactCandidateInBox( const b3VoxelData* data, b3A
 	int ccy = (int)floorf( ( c.y - data->origin.y ) * invH );
 	int ccz = (int)floorf( ( c.z - data->origin.z ) * invH );
 	return b3VoxelGetCellInterior( data, ccx, ccy, ccz );
+}
+
+static inline bool b3VoxelCapsuleEndpointsInterior( const b3VoxelData* data, const b3Capsule* cap, b3Transform xfBtoA )
+{
+	float invH = data->invCellSize;
+	b3Vec3 c1 = b3TransformPoint( xfBtoA, cap->center1 );
+	b3Vec3 c2 = b3TransformPoint( xfBtoA, cap->center2 );
+	return b3VoxelGetCellInterior( data,
+								   (int)floorf( ( c1.x - data->origin.x ) * invH ),
+								   (int)floorf( ( c1.y - data->origin.y ) * invH ),
+								   (int)floorf( ( c1.z - data->origin.z ) * invH ) ) ||
+		   b3VoxelGetCellInterior( data,
+								   (int)floorf( ( c2.x - data->origin.x ) * invH ),
+								   (int)floorf( ( c2.y - data->origin.y ) * invH ),
+								   (int)floorf( ( c2.z - data->origin.z ) * invH ) );
 }
 
 // Mask of valid interior cells on XY slice lz inside brick (bx, by, bz).
