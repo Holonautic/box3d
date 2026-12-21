@@ -674,8 +674,8 @@ static bool b3VoxProxyOverlapsBoxAt( const b3ShapeProxy* proxy, b3AABB box, b3Ve
 	return false;
 }
 
-static bool b3OverlapVoxelAt( const b3VoxelData* data, b3Transform shapeTransform, const b3ShapeProxy* proxy,
-							  int outCell[3], b3Vec3* outPoint )
+bool b3OverlapVoxelAt( const b3VoxelData* data, b3Transform shapeTransform, const b3ShapeProxy* proxy,
+					   int outCell[3], b3Vec3* outPoint )
 {
 	if ( data == NULL || data->solidCellCount <= 0 || proxy == NULL || proxy->count <= 0 )
 	{

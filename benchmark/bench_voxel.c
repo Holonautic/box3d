@@ -1503,6 +1503,60 @@ static void Bench12_CapsuleVsVoxel( void )
 			npMs[0] / ( npMs[1] > 1e-6 ? npMs[1] : 1e-6 ) );
 }
 
+static void Bench13_NonlinearCast( void )
+{
+	// 10,000 120-deg sword swings (stopAtPenetration = false) against a notched voxel trunk/dent
+	// and a convex target hull, measuring isolated C17 CA throughput (target: < 2.0 us/cast desktop).
+	b3VoxelDef td = b3DefaultVoxelDef();
+	td.cellSize = 0.02f;
+	td.cellCountX = 5;
+	td.cellCountY = 5;
+	td.cellCountZ = 5;
+	td.origin = (b3Vec3){ -0.05f, -0.05f, -0.05f };
+	b3VoxelData* dent = b3CreateVoxelData( &td );
+	b3VoxelData_FillBox( dent, 0, 0, 0, 5, 5, 5, true );
+	b3VoxelEdit notch = { 2, 2, 2, 0, 0 };
+	b3VoxelData_SetCells( dent, &notch, 1 );
+
+	b3Vec3 bladePts[2] = { { 0.35f, 0.0f, 0.0f }, { 0.85f, 0.0f, 0.0f } };
+	b3ShapeProxy blade = { bladePts, 2, 0.015f };
+	b3BoxHull targetBox = b3MakeBoxHull( 0.08f, 0.25f, 0.08f );
+	b3ShapeProxy targetProxy = { b3GetHullPoints( &targetBox.base ), targetBox.base.vertexCount, 0.0f };
+	b3NonlinearMotion staticA = { .start = b3Transform_identity };
+	float rad = 120.0f * ( 3.14159265f / 180.0f );
+	const int iters = 10000;
+	int hitVox = 0, hitPair = 0;
+
+	uint64_t t0 = b3GetTicks();
+	for ( int i = 0; i < iters; ++i )
+	{
+		float off = -0.10f + (float)( i % 20 ) * 0.01f;
+		b3NonlinearMotion mB = {
+			.start = { { -0.78f, off, 0.0f }, b3MakeQuatFromAxisAngle( (b3Vec3){ 0.0f, 1.0f, 0.0f }, -0.5f * rad ) },
+			.angularVelocity = { 0.0f, rad, 0.0f },
+		};
+		hitVox += b3VoxelCastNonlinear( dent, &staticA, &blade, &mB, 1.0f, 0.0f, false ).hit ? 1 : 0;
+	}
+	double voxUs = (double)b3GetMilliseconds( t0 ) * 1000.0 / (double)iters;
+
+	uint64_t t1 = b3GetTicks();
+	for ( int i = 0; i < iters; ++i )
+	{
+		float off = -0.10f + (float)( i % 20 ) * 0.01f;
+		b3NonlinearMotion mB = {
+			.start = { { -0.80f, off, 0.0f }, b3MakeQuatFromAxisAngle( (b3Vec3){ 0.0f, 1.0f, 0.0f }, -0.5f * rad ) },
+			.angularVelocity = { 0.0f, rad, 0.0f },
+		};
+		b3NonlinearCastPairInput in = { targetProxy, blade, staticA, mB, 1.0f, 0.0f, false };
+		hitPair += b3ShapeCastNonlinearPair( &in ).hit ? 1 : 0;
+	}
+	double pairUs = (double)b3GetMilliseconds( t1 ) * 1000.0 / (double)iters;
+
+	b3DestroyVoxelData( dent );
+	printf( "| 13. 10k nonlinear 120-deg casts (dent/pair) | pair=%.2f us/cast (%d hits) | vox=%.2f us/cast (%d hits) | gate: <2.0 us/cast |\n",
+			pairUs, hitPair, voxUs, hitVox );
+}
+
 int main( void )
 {
 	printf( "| Workload | Baseline (4x4x4 16^3 Mesh) | b3_voxelShape | Ratio | Gate |\n" );
@@ -1518,5 +1572,6 @@ int main( void )
 	Bench10_Determinism();
 	Bench11_WoodlandAwakeRagdoll();
 	Bench12_CapsuleVsVoxel();
+	Bench13_NonlinearCast();
 	return 0;
 }

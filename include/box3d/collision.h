@@ -533,15 +533,6 @@ B3_API bool b3VoxelData_IsShared( const b3VoxelData* data );
 /// Not safe concurrently with readers or other writers on the same b3VoxelData instance.
 B3_API void b3VoxelData_SetCells( b3VoxelData* data, const b3VoxelEdit* edits, int count );
 
-/// Axis-aligned half-open box edit [x0, x1) x [y0, y1) x [z0, z1) for b3VoxelData_FillBoxes.
-typedef struct b3VoxelBox
-{
-	int16_t x0, y0, z0;
-	int16_t x1, y1, z1;
-	uint8_t solid;
-	uint8_t pad;
-} b3VoxelBox;
-
 /// Fill a half-open box [x0, x1) x [y0, y1) x [z0, z1) clamped to [-1, cellCount + 1).
 /// Not safe concurrently with readers or other writers on the same b3VoxelData instance.
 B3_API void b3VoxelData_FillBox( b3VoxelData* data, int x0, int y0, int z0, int x1, int y1, int z1, bool solid );
@@ -731,6 +722,25 @@ B3_API b3Transform b3GetSweepTransform( const b3Sweep* sweep, float time );
 /// non-tunneling collisions. If you change the time interval, you should call this function
 /// again.
 B3_API b3TOIOutput b3TimeOfImpact( const b3TOIInput* input );
+
+/// Evaluate a constant linear and angular screw motion at parameter t >= 0.
+B3_API b3Transform b3GetNonlinearTransform( const b3NonlinearMotion* motion, float t );
+
+/// Bilateral screw-motion conservative advancement between two convex shape proxies.
+/// Zero heap allocations. Returns hit = true with fraction in [0, maxFraction] on impact.
+B3_API b3NonlinearCastOutput b3ShapeCastNonlinearPair( const b3NonlinearCastPairInput* input );
+
+/// Bilateral screw-motion conservative advancement between a moving or static voxel grid (A)
+/// and a moving convex shape proxy (B). Uses coalesced 32x32 exposed face quads, mid-arc
+/// rotational bow bounds, and 1-cell halo Voronoi seam filtering. Zero heap allocations.
+B3_API b3NonlinearCastOutput b3VoxelCastNonlinear( const b3VoxelData* dataA, const b3NonlinearMotion* motionA,
+												   const b3ShapeProxy* proxyB, const b3NonlinearMotion* motionB,
+												   float maxFraction, float targetDistance, bool stopAtPenetration );
+
+/// Unified separated and deep-penetration contact query (zero EPA, zero heap allocations).
+/// Normal points from geomA to geomB; distance is negative when penetrating.
+B3_API b3ShapeContactOutput b3ShapeContact( const b3ContactGeom* geomA, b3Transform transformA,
+											const b3ContactGeom* geomB, b3Transform transformB, float maxDistance );
 
 /**@}*/ // query
 

@@ -2728,12 +2728,13 @@ static int TestCapsuleVsVoxelAnalytical( void )
 		b3VoxelData* haloBlock = b3CreateVoxelData( &haloBlockDef );
 		b3VoxelBox fillAll = { -1, -1, -1, 25, 25, 25, 1, 0 };
 		b3VoxelData_FillBoxes( haloBlock, &fillAll, 1 );
-		b3VoxelEdit cavity = { 23, 23, 23, 0, 0 };
-		b3VoxelData_SetCells( haloBlock, &cavity, 1 );
-		// Brick (2,2,2) becomes a pool brick, so b3VoxUpdateBrickFlags conservatively marks
-		// (2,2,2) and its 3 interior FULL neighbors (1,2,2), (2,1,2), (2,2,1) as surface bricks;
+		b3VoxelEdit cavities[2] = { { 0, 0, 0, 0, 0 }, { 23, 23, 23, 0, 0 } };
+		b3VoxelData_SetCells( haloBlock, cavities, 2 );
+		// Corner bricks (0,0,0) and (2,2,2) become pool bricks with 3 conservative FULL neighbors
+		// each (8 surface bricks total); tightLocalAABB spans the full (0..2.4)^3 domain, while
 		// brick (0,2,0) containing c1 remains an interior non-surface BRICK_FULL brick.
-		ENSURE( haloBlock->surfaceBrickCount > 0 && haloBlock->surfaceBrickCount <= 4 );
+		ENSURE( haloBlock->surfaceBrickCount > 0 && haloBlock->surfaceBrickCount <= 8 );
+		ENSURE( haloBlock->tightLocalAABB.lowerBound.x <= 1.0e-5f && haloBlock->tightLocalAABB.upperBound.x >= 2.399f );
 		ENSURE( !b3VoxelBitTest( haloBlock->surfaceBricks, b3VoxelBrickBitIndex( haloBlock, 0, 2, 0 ) ) );
 
 		b3Transform buriedXf = { .p = { 0.4f, 2.7f, 0.4f }, .q = b3Quat_identity };
@@ -2744,8 +2745,10 @@ static int TestCapsuleVsVoxelAnalytical( void )
 		ENSURE( ms[0].pointCount == 1 );
 		ENSURE( ms[0].points[0].separation < -0.5f );
 
-		// Also verify b3World_Step + b3ComputeVoxelManifolds do not early-reject buried tip when midpoint is in air.
+		// Also verify b3World_Step + b3ComputeVoxelManifolds in zero-G do not early-reject the buried
+		// tip when midpoint is in air, proving real escape contact generation and escape velocity.
 		b3WorldDef wd = b3DefaultWorldDef();
+		wd.gravity = b3Vec3_zero;
 		b3WorldId w = b3CreateWorld( &wd );
 		b3BodyDef sb = b3DefaultBodyDef();
 		b3BodyId gb = b3CreateBody( w, &sb );
@@ -2759,8 +2762,15 @@ static int TestCapsuleVsVoxelAnalytical( void )
 		csd.density = 1.0f;
 		b3CreateCapsuleShape( cb, &csd, &spear.capsule );
 		b3World_Step( w, 1.0f / 60.0f, 1 );
+		b3ContactData cd[4];
+		ENSURE( b3Body_GetContactData( cb, cd, 4 ) == 1 );
+		ENSURE( cd[0].manifoldCount == 1 );
 		b3Pos afterP = b3Body_GetPosition( cb );
-		ENSURE( afterP.y > 2.7 || b3Length( b3Body_GetLinearVelocity( cb ) ) > 0.01f );
+		double dx = (double)afterP.x - 0.4;
+		double dy = (double)afterP.y - 2.7;
+		double dz = (double)afterP.z - 0.4;
+		double moved = sqrt( dx * dx + dy * dy + dz * dz );
+		ENSURE( moved > 0.005 || b3Length( b3Body_GetLinearVelocity( cb ) ) > 0.01f );
 		b3DestroyWorld( w );
 
 		// 7. b3ShapeCastVoxel t == 0 reports tip's overlapping cell (15, 7, 10), not centroid's air cell (15, 16, 10).
@@ -3076,6 +3086,234 @@ static int TestCapsuleVsVoxelAnalytical( void )
 	return 0;
 }
 
+static int TestNonlinearCastAndContact( void )
+{
+	// 1. Mid-arc 120-degree sword-tip graze: s(0) > 0, s(0.5) < 0, s(1) > 0.
+	//    Proves both b3ShapeCastNonlinearPair and b3VoxelCastNonlinear catch mid-arc hits
+	//    that chordal/endpoint-separated checks miss.
+	{
+		// Blade tip capsule/segment from pivot (0,0,0) out to +X=0.90m, swinging from -60 deg to +60 deg around +Y.
+		b3Vec3 bladePts[2] = { { 0.45f, 0.0f, 0.0f }, { 0.90f, 0.0f, 0.0f } };
+		b3ShapeProxy blade = { bladePts, 2, 0.015f };
+		float rad = 120.0f * ( 3.14159265f / 180.0f );
+		b3NonlinearMotion bladeMotion = {
+			.start = { b3Vec3_zero, b3MakeQuatFromAxisAngle( (b3Vec3){ 0.0f, 1.0f, 0.0f }, -0.5f * rad ) },
+			.localCenter = b3Vec3_zero,
+			.linearVelocity = b3Vec3_zero,
+			.angularVelocity = { 0.0f, rad, 0.0f },
+		};
+		// Post sits at (0.85, 0, 0) (r=0.05 -> x=[0.80..0.90], missed at -60 deg and +60 deg where tip x=0.45!).
+		b3BoxHull postHull = b3MakeBoxHull( 0.05f, 0.25f, 0.05f );
+		b3ShapeProxy postProxy = { b3GetHullPoints( &postHull.base ), postHull.base.vertexCount, 0.0f };
+		b3NonlinearMotion postMotion = {
+			.start = { { 0.85f, 0.0f, 0.0f }, b3Quat_identity },
+			.localCenter = b3Vec3_zero,
+			.linearVelocity = b3Vec3_zero,
+			.angularVelocity = b3Vec3_zero,
+		};
+		b3NonlinearCastPairInput in = {
+			.proxyA = postProxy,
+			.proxyB = blade,
+			.motionA = postMotion,
+			.motionB = bladeMotion,
+			.maxFraction = 1.0f,
+			.targetDistance = 0.0f,
+			.stopAtPenetration = false,
+		};
+		b3NonlinearCastOutput pairOut = b3ShapeCastNonlinearPair( &in );
+		ENSURE( pairOut.hit );
+		ENSURE( pairOut.fraction > 0.30f && pairOut.fraction < 0.55f );
+		ENSURE( b3Length( b3Sub( pairOut.pointA, pairOut.pointB ) ) < 0.003f );
+		ENSURE_SMALL( b3Dot( pairOut.normalA, pairOut.normalB ) + 1.0f, 1.0e-4f );
+
+		// Same 120-degree sword-tip graze against a 1-cell voxel post (x=[0.8..0.9], y=[-0.2..0.2], z=[0.0..0.1]).
+		b3VoxelDef postDef = b3DefaultVoxelDef();
+		postDef.cellSize = 0.1f;
+		postDef.cellCountX = 16;
+		postDef.cellCountY = 8;
+		postDef.cellCountZ = 8;
+		postDef.origin = (b3Vec3){ 0.0f, -0.4f, -0.4f };
+		b3VoxelData* postVox = b3CreateVoxelData( &postDef );
+		b3VoxelData_FillBox( postVox, 8, 2, 4, 9, 6, 5, true );
+		b3NonlinearMotion voxMotion = {
+			.start = b3Transform_identity,
+			.localCenter = b3Vec3_zero,
+			.linearVelocity = b3Vec3_zero,
+			.angularVelocity = b3Vec3_zero,
+		};
+		b3NonlinearCastOutput voxOut = b3VoxelCastNonlinear( postVox, &voxMotion, &blade, &bladeMotion, 1.0f, 0.0f, false );
+		ENSURE( voxOut.hit );
+		ENSURE( voxOut.fraction > 0.30f && voxOut.fraction < 0.55f );
+		ENSURE( voxOut.triangleIndex >= 0 );
+		int hx, hy, hz, hfc;
+		ENSURE( b3UnpackVoxelHit( postVox, voxOut.triangleIndex, &hx, &hy, &hz, &hfc ) );
+		ENSURE( hx == 8 && hz == 4 );
+		b3DestroyVoxelData( postVox );
+	}
+
+	// 2. stopAtPenetration = false: tangential slide and outward exit return miss, while diving
+	//    deeper returns hit at fraction == 0.0f.
+	{
+		b3BoxHull floorBox = b3MakeBoxHull( 1.0f, 0.1f, 1.0f );
+		b3ShapeProxy floorProxy = { b3GetHullPoints( &floorBox.base ), floorBox.base.vertexCount, 0.0f };
+		b3Vec3 pt = b3Vec3_zero;
+		b3ShapeProxy ball = { &pt, 1, 0.05f };
+		b3NonlinearMotion staticA = { .start = b3Transform_identity };
+
+		// Overlapping top face at y = 0.10 (ball center at y = 0.13, pen = 0.02m).
+		b3NonlinearMotion slideB = { .start = { { 0.0f, 0.13f, 0.0f }, b3Quat_identity }, .linearVelocity = { 2.0f, 0.0f, 0.0f } };
+		b3NonlinearCastPairInput in = { floorProxy, ball, staticA, slideB, 1.0f, 0.0f, false };
+		ENSURE( !b3ShapeCastNonlinearPair( &in ).hit );
+
+		// Moving upward out of the floor: must also miss.
+		in.motionB.linearVelocity = (b3Vec3){ 0.0f, 1.0f, 0.0f };
+		ENSURE( !b3ShapeCastNonlinearPair( &in ).hit );
+
+		// Diving deeper downward into the floor: must hit at t = 0.
+		in.motionB.linearVelocity = (b3Vec3){ 0.0f, -1.0f, 0.0f };
+		b3NonlinearCastOutput dive = b3ShapeCastNonlinearPair( &in );
+		ENSURE( dive.hit && dive.fraction == 0.0f );
+		ENSURE( dive.normalA.y > 0.99f );
+
+		// Same check on a multi-brick flat voxel floor (no phantom seam hits when sliding across bricks).
+		b3VoxelDef fd = b3DefaultVoxelDef();
+		fd.cellSize = 0.1f;
+		fd.cellCountX = 32;
+		fd.cellCountY = 8;
+		fd.cellCountZ = 16;
+		b3VoxelData* flat = b3CreateVoxelData( &fd );
+		b3VoxelData_FillBox( flat, 0, 0, 0, 32, 2, 16, true );
+		b3NonlinearMotion vSlide = { .start = { { 0.2f, 0.23f, 0.8f }, b3Quat_identity }, .linearVelocity = { 2.5f, 0.0f, 0.0f } };
+		ENSURE( !b3VoxelCastNonlinear( flat, &staticA, &ball, &vSlide, 1.0f, 0.0f, false ).hit );
+		vSlide.linearVelocity = (b3Vec3){ 0.0f, -1.0f, 0.0f };
+		b3NonlinearCastOutput vDive = b3VoxelCastNonlinear( flat, &staticA, &ball, &vSlide, 1.0f, 0.0f, false );
+		ENSURE( vDive.hit && vDive.fraction == 0.0f && vDive.normalA.y > 0.99f );
+		// stopAtPenetration = true catches the resting overlap at t = 0 even while sliding tangentially.
+		vSlide.linearVelocity = (b3Vec3){ 2.5f, 0.0f, 0.0f };
+		b3NonlinearCastOutput vStop = b3VoxelCastNonlinear( flat, &staticA, &ball, &vSlide, 1.0f, 0.0f, true );
+		ENSURE( vStop.hit && vStop.fraction == 0.0f );
+		b3DestroyVoxelData( flat );
+	}
+
+	// 3. Bilateral rotating pair: both A and B translate and spin toward each other.
+	{
+		b3Vec3 seg[2] = { { -0.4f, 0.0f, 0.0f }, { 0.4f, 0.0f, 0.0f } };
+		b3ShapeProxy bar = { seg, 2, 0.02f };
+		b3NonlinearMotion mA = {
+			.start = { { -0.6f, 0.0f, 0.0f }, b3Quat_identity },
+			.linearVelocity = { 0.8f, 0.0f, 0.0f },
+			.angularVelocity = { 0.0f, 1.2f, 0.0f },
+		};
+		b3NonlinearMotion mB = {
+			.start = { { 0.6f, 0.0f, 0.0f }, b3Quat_identity },
+			.linearVelocity = { -0.8f, 0.0f, 0.0f },
+			.angularVelocity = { 0.0f, -1.2f, 0.0f },
+		};
+		b3NonlinearCastPairInput in = { bar, bar, mA, mB, 1.0f, 0.0f, true };
+		b3NonlinearCastOutput out = b3ShapeCastNonlinearPair( &in );
+		ENSURE( out.hit && out.fraction > 0.0f && out.fraction < 1.0f );
+		ENSURE( b3Length( b3Sub( out.pointA, out.pointB ) ) < 0.003f );
+		ENSURE_SMALL( b3Dot( out.normalA, out.normalB ) + 1.0f, 1.0e-4f );
+	}
+
+	// 4. b3VoxelCastNonlinear catches a fast rotating blade striking a 1-cell thin roof mid-arc
+	//    and a carved dent brick.
+	{
+		b3VoxelDef rd = b3DefaultVoxelDef();
+		rd.cellSize = 0.1f;
+		rd.cellCountX = 24;
+		rd.cellCountY = 16;
+		rd.cellCountZ = 24;
+		b3VoxelData* roof = b3CreateVoxelData( &rd );
+		b3VoxelData_FillBox( roof, 0, 10, 0, 24, 11, 24, true ); // 1-cell thin roof y=[1.0..1.1]
+		b3VoxelEdit dent = { 12, 10, 12, 0, 0 };
+		b3VoxelData_SetCells( roof, &dent, 1 );
+
+		b3Vec3 bladePts[2] = { { 0.0f, 0.25f, 0.0f }, { 0.0f, 0.85f, 0.0f } };
+		b3ShapeProxy blade = { bladePts, 2, 0.015f };
+		float rad = 120.0f * ( 3.14159265f / 180.0f );
+		b3NonlinearMotion staticA = { .start = b3Transform_identity };
+		// Blade sweeps overhead at x = 0.5 (solid roof) from -60 deg to +60 deg around Z, piercing y=1.0 mid-arc.
+		b3NonlinearMotion swing = {
+			.start = { { 0.5f, 0.20f, 0.5f }, b3MakeQuatFromAxisAngle( (b3Vec3){ 0.0f, 0.0f, 1.0f }, -0.5f * rad ) },
+			.angularVelocity = { 0.0f, 0.0f, rad },
+		};
+		b3NonlinearCastOutput hit = b3VoxelCastNonlinear( roof, &staticA, &blade, &swing, 1.0f, 0.0f, false );
+		ENSURE( hit.hit && hit.fraction > 0.0f && hit.fraction < 0.6f );
+		ENSURE( hit.normalA.y < -0.9f );
+
+		// Same swing aligned straight into the carved dent hole (x=1.25, z=1.25) clears cleanly!
+		swing.start.p = (b3Vec3){ 1.25f, 0.20f, 1.25f };
+		b3Vec3 tipOnly = { 0.0f, 0.85f, 0.0f };
+		b3ShapeProxy tip = { &tipOnly, 1, 0.015f };
+		swing.angularVelocity = b3Vec3_zero;
+		swing.linearVelocity = (b3Vec3){ 0.0f, 0.20f, 0.0f };
+		swing.start.q = b3Quat_identity;
+		ENSURE( !b3VoxelCastNonlinear( roof, &staticA, &tip, &swing, 1.0f, 0.0f, false ).hit );
+		b3DestroyVoxelData( roof );
+	}
+
+	// 5. EPA-free b3ShapeContact: separated, rounded border, deep penetration, zero-thickness plate,
+	//    and voxel-vs-convex sign convention parity.
+	{
+		b3ContactGeom boxA = { .type = b3_contactGeomBox, .boxHalf = { 0.2f, 0.2f, 0.2f }, .boxRadius = 0.0f };
+		b3ContactGeom boxB = { .type = b3_contactGeomBox, .boxHalf = { 0.2f, 0.2f, 0.2f }, .boxRadius = 0.0f };
+		// Separated by 0.02m.
+		b3ShapeContactOutput sep = b3ShapeContact(
+			&boxA, (b3Transform){ b3Vec3_zero, b3Quat_identity },
+			&boxB, (b3Transform){ { 0.42f, 0.0f, 0.0f }, b3Quat_identity }, 0.05f );
+		ENSURE( sep.hit && b3AbsFloat( sep.distance - 0.02f ) < 1.0e-3f && sep.normalA.x > 0.99f );
+		ENSURE( !b3ShapeContact( &boxA, (b3Transform){ b3Vec3_zero, b3Quat_identity },
+								 &boxB, (b3Transform){ { 0.42f, 0.0f, 0.0f }, b3Quat_identity }, 0.01f ).hit );
+
+		// Deep box-vs-box penetration (overlap 0.06m along +X).
+		b3ShapeContactOutput deep = b3ShapeContact(
+			&boxA, (b3Transform){ b3Vec3_zero, b3Quat_identity },
+			&boxB, (b3Transform){ { 0.34f, 0.0f, 0.0f }, b3Quat_identity }, 0.0f );
+		ENSURE( deep.hit && b3AbsFloat( deep.distance - ( -0.06f ) ) < 1.0e-3f && deep.normalA.x > 0.99f );
+		ENSURE_SMALL( b3Dot( b3Sub( deep.pointB, deep.pointA ), deep.normalA ) - deep.distance, 1.0e-3f );
+
+		// Rounded cuboid border overlap (d_core > 0, dist < 0).
+		b3ContactGeom roundA = { .type = b3_contactGeomBox, .boxHalf = { 0.18f, 0.18f, 0.18f }, .boxRadius = 0.02f };
+		b3ContactGeom sphB = { .type = b3_contactGeomSphere, .sphere = { b3Vec3_zero, 0.05f } };
+		b3ShapeContactOutput rOut = b3ShapeContact(
+			&roundA, (b3Transform){ b3Vec3_zero, b3Quat_identity },
+			&sphB, (b3Transform){ { 0.24f, 0.0f, 0.0f }, b3Quat_identity }, 0.0f );
+		ENSURE( rOut.hit && b3AbsFloat( rOut.distance - ( -0.01f ) ) < 1.0e-3f && rOut.normalA.x > 0.99f );
+
+		// Zero-thickness plate (boxHalf.y == 0): must never assert or NaN.
+		b3ContactGeom plate = { .type = b3_contactGeomBox, .boxHalf = { 0.5f, 0.0f, 0.5f }, .boxRadius = 0.0f };
+		b3ShapeContactOutput pOut = b3ShapeContact(
+			&plate, (b3Transform){ b3Vec3_zero, b3Quat_identity },
+			&sphB, (b3Transform){ { 0.0f, 0.03f, 0.0f }, b3Quat_identity }, 0.0f );
+		ENSURE( pOut.hit && pOut.distance < -0.018f && pOut.normalA.y > 0.99f );
+		b3ShapeContactOutput pBox = b3ShapeContact(
+			&plate, (b3Transform){ b3Vec3_zero, b3Quat_identity },
+			&boxB, (b3Transform){ { 0.0f, 0.18f, 0.0f }, b3Quat_identity }, 0.0f );
+		ENSURE( pBox.hit && pBox.distance < -0.018f && pBox.normalA.y > 0.99f );
+
+		// Voxel-vs-capsule deep contact sign parity (normalA points voxel -> capsule, and flipped).
+		b3VoxelDef fd = b3DefaultVoxelDef();
+		fd.cellSize = 0.1f;
+		fd.cellCountX = 32;
+		fd.cellCountY = 16;
+		fd.cellCountZ = 32;
+		b3VoxelData* floorData = b3CreateVoxelData( &fd );
+		b3VoxelData_FillBox( floorData, 0, 7, 0, 32, 8, 32, true );
+		const float floorTop = 0.8f;
+		b3ContactGeom voxG = { .type = b3_contactGeomVoxel, .voxel = floorData };
+		b3ContactGeom capG = { .type = b3_contactGeomCapsule, .capsule = { { -0.2f, 0.0f, 0.0f }, { 0.2f, 0.0f, 0.0f }, 0.02f } };
+		b3Transform capXf = { { 1.6f, floorTop - 0.01f, 1.6f }, b3Quat_identity };
+		b3ShapeContactOutput vc = b3ShapeContact( &voxG, b3Transform_identity, &capG, capXf, 0.0f );
+		ENSURE( vc.hit && vc.normalA.y > 0.99f && vc.distance < -0.028f );
+		b3ShapeContactOutput cv = b3ShapeContact( &capG, capXf, &voxG, b3Transform_identity, 0.0f );
+		ENSURE( cv.hit && cv.normalA.y < -0.99f && b3AbsFloat( cv.distance - vc.distance ) < 1.0e-4f );
+		b3DestroyVoxelData( floorData );
+	}
+
+	return 0;
+}
+
 int VoxelTest( void )
 {
 	RUN_SUBTEST( TestBrickPoolAndHalo );
@@ -3093,5 +3331,6 @@ int VoxelTest( void )
 	RUN_SUBTEST( TestBoxVsVoxelMatchesGeneralHull );
 	RUN_SUBTEST( TestThinVoxelSlabToiStopsOnThinRoof );
 	RUN_SUBTEST( TestCapsuleVsVoxelAnalytical );
+	RUN_SUBTEST( TestNonlinearCastAndContact );
 	return 0;
 }

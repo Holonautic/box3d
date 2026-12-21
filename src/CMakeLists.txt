@@ -55,6 +55,7 @@ set(BOX3D_SOURCE_FILES
 	mover_joint.c
 	name_cache.c
 	name_cache.h
+	nonlinear_cast.c
 	parallel_for.c
 	parallel_for.h
 	parallel_joint.c
@@ -101,6 +102,7 @@ set(BOX3D_SOURCE_FILES
 	voxel_capsule.c
 	voxel_contact.c
 	voxel_internal.h
+	voxel_mover.c
 	voxel_pair.c
 	voxel_query.c
 	voxel.c

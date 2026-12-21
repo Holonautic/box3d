@@ -820,13 +820,19 @@ bool b3VoxelVoronoiActive( const b3VoxelData* data, int ix, int iy, int iz, uint
 bool b3VoxelFindEscape( const b3VoxelData* data, b3Vec3 localPoint, b3Vec3* outNormal, float* outDist, int* outX, int* outY,
 						int* outZ );
 
-// Mover & TOI entry points (voxel.c).
+// Overlap helper returning exact hit cell and local witness point (voxel_query.c).
+bool b3OverlapVoxelAt( const b3VoxelData* data, b3Transform shapeTransform, const b3ShapeProxy* proxy,
+					   int outCell[3], b3Vec3* outPoint );
+
+// Mover, TOI & nonlinear cast entry points (voxel_mover.c).
 int b3CollideMoverAndVoxelAbove( b3PlaneResult* planes, int capacity, const b3VoxelData* data, const b3Capsule* mover,
 								 float minY );
 b3TOIOutput b3VoxelTimeOfImpact( const b3VoxelData* data, const b3Shape* shapeB, const b3Sweep* sweepA, const b3Sweep* sweepB,
 								 float maxFraction );
 
-// Narrowphase entry points (voxel_contact.c).
+// Narrowphase entry points (voxel_pair.c).
+int b3CollideVoxelInternal( b3Manifold* outManifolds, int maxManifolds, const b3VoxelData* data, const b3Shape* shapeB,
+							b3Transform xfBtoA, bool enableSpeculative, b3Arena* arena );
 bool b3ComputeVoxelManifolds( b3World* world, b3Contact* contact, const b3Shape* shapeA, const b3WorldTransform* transformA,
 							  const b3Shape* shapeB, const b3WorldTransform* transformB, b3Vec3 localCenterB,
 							  bool enableSpeculative, bool flip, const b3Transform* cachedXfBtoA,

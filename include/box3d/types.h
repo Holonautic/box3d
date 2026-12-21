@@ -1917,6 +1917,45 @@ typedef struct b3TOIOutput
 	bool usedFallback;
 } b3TOIOutput;
 
+/// Constant linear + angular rigid motion over t >= 0:
+/// q(t) = exp(0.5 * angularVelocity * t) * start.q
+/// p(t) = start.p + linearVelocity * t + Rotate(start.q, localCenter) - Rotate(q(t), localCenter)
+typedef struct b3NonlinearMotion
+{
+	b3Transform start;		///< Pose at t = 0
+	b3Vec3 localCenter;		///< Local pivot (center of mass) in shape frame
+	b3Vec3 linearVelocity;	///< World translation per unit t
+	b3Vec3 angularVelocity; ///< World axis * radians per unit t
+} b3NonlinearMotion;
+
+/// Input for bilateral screw-motion conservative advancement between two convex shape proxies.
+typedef struct b3NonlinearCastPairInput
+{
+	b3ShapeProxy proxyA;
+	b3ShapeProxy proxyB;
+	b3NonlinearMotion motionA;
+	b3NonlinearMotion motionB;
+	float maxFraction;
+	float targetDistance; ///< Extra clearance beyond proxyA.radius + proxyB.radius (>= 0)
+	bool stopAtPenetration;
+} b3NonlinearCastPairInput;
+
+/// Output from bilateral screw-motion conservative advancement.
+typedef struct b3NonlinearCastOutput
+{
+	b3Vec3 pointA;		///< World hit point on A at fraction
+	b3Vec3 pointB;		///< World hit point on B at fraction
+	b3Vec3 localPointA; ///< Shape-A local witness point
+	b3Vec3 localPointB; ///< Shape-B local witness point
+	b3Vec3 normalA;		///< World outward unit normal on A (pointing A -> B)
+	b3Vec3 normalB;		///< World outward unit normal on B (pointing B -> A, = -normalA)
+	float fraction;
+	int iterations;
+	int triangleIndex; ///< Packed voxel cell+face when target is b3VoxelData, else -1
+	int childIndex;	   ///< Compound child index when target is b3CompoundData, else 0
+	bool hit;
+} b3NonlinearCastOutput;
+
 /**@}*/ // query
 
 /**
@@ -2594,6 +2633,16 @@ typedef struct b3VoxelEdit
 	uint8_t material;
 } b3VoxelEdit;
 
+/// Axis-aligned half-open box edit [x0, x1) x [y0, y1) x [z0, z1) for b3VoxelData_FillBoxes.
+/// @ingroup voxel
+typedef struct b3VoxelBox
+{
+	int16_t x0, y0, z0;
+	int16_t x1, y1, z1;
+	uint8_t solid;
+	uint8_t pad;
+} b3VoxelBox;
+
 /// Definition for creating a sparse 8x8x8-brick voxel grid.
 /// @ingroup voxel
 typedef struct b3VoxelDef
@@ -2652,6 +2701,41 @@ typedef struct b3VoxelData
 	int refCount;
 	int shapeCount;
 } b3VoxelData;
+
+/// Geometry discriminant for b3ShapeContact.
+/// @ingroup collision
+typedef enum b3ContactGeomType
+{
+	b3_contactGeomSphere,
+	b3_contactGeomCapsule,
+	b3_contactGeomBox,
+	b3_contactGeomHull,
+	b3_contactGeomVoxel,
+} b3ContactGeomType;
+
+/// Lightweight descriptor for EPA-free separated and deep-penetration contact queries.
+/// @ingroup collision
+typedef struct b3ContactGeom
+{
+	b3ContactGeomType type;
+	b3Sphere sphere;
+	b3Capsule capsule;
+	b3Vec3 boxHalf;	 ///< Half extents for box / inner half extents for rounded box
+	float boxRadius; ///< Border radius (0 for sharp box, > 0 for rounded box)
+	const b3HullData* hull;
+	const b3VoxelData* voxel;
+} b3ContactGeom;
+
+/// Output from b3ShapeContact. Normal points from geomA to geomB; distance is negative when overlapping.
+/// @ingroup collision
+typedef struct b3ShapeContactOutput
+{
+	b3Vec3 pointA;	///< World witness point on A
+	b3Vec3 pointB;	///< World witness point on B
+	b3Vec3 normalA; ///< Unit outward normal on A (pointing A -> B)
+	float distance; ///< Signed distance (negative when penetrating)
+	bool hit;		///< True when distance <= maxDistance
+} b3ShapeContactOutput;
 
 /**@}*/ // mesh
 

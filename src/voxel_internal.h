@@ -126,3 +126,29 @@ void b3GatherVoxelHullCandidatesGeneral( b3VoxelCandList* out, const b3VoxelData
 										 b3Transform xfBtoA, float specDist, float linearSlop );
 void b3GatherVoxelHullCandidates( b3VoxelCandList* out, const b3VoxelData* data, const b3HullData* hullB,
 								  b3Transform xfBtoA, float specDist, float linearSlop );
+
+// Precomputed origin-shifted motion state for zero-overhead repeated bilateral nonlinear
+// casts against multiple coalesced voxel quads.
+typedef struct b3NonlinearPrecomp
+{
+	b3Vec3 origin;
+	b3NonlinearMotion mA;
+	b3NonlinearMotion mB;
+	float omegaA;
+	float omegaB;
+	float omegaSum;
+	float rPerpA;
+	float rPerpB;
+	b3Vec3 cA0;
+	b3Vec3 cB0;
+	b3Transform xfA0;
+	b3Transform xfB0;
+	b3Vec3 meanB;
+} b3NonlinearPrecomp;
+
+void b3InitNonlinearPrecomp( b3NonlinearPrecomp* p, const b3NonlinearMotion* motionA, const b3ShapeProxy* proxyB,
+							 const b3NonlinearMotion* motionB );
+b3NonlinearCastOutput b3ShapeCastNonlinearQuadPrecomp( const b3NonlinearPrecomp* p, const b3Vec3 quad[4],
+													  const b3ShapeProxy* proxyB, float maxFraction,
+													  float targetDistance, bool stopAtPenetration,
+													  b3Vec3 hintNormalA );
