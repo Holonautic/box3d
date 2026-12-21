@@ -3530,6 +3530,78 @@ static int TestNonlinearCastAndContact( void )
 		b3DestroyVoxelData( blk );
 	}
 
+	// 11. Sharp (radius == 0) b3BoxHull dropped onto a solid voxel floor (linear + 500 random linear/rotating drops).
+	{
+		b3VoxelDef d = b3DefaultVoxelDef();
+		d.cellSize = 0.1f;
+		d.cellCountX = 32;
+		d.cellCountY = 8;
+		d.cellCountZ = 32;
+		b3VoxelData* floorData = b3CreateVoxelData( &d );
+		b3VoxelData_FillBox( floorData, 0, 0, 0, 32, 4, 32, true );
+		const float floorTop = 0.4f;
+
+		b3BoxHull boxHull = b3MakeBoxHull( 0.08f, 0.08f, 0.08f );
+		b3ShapeProxy boxProxy = { b3GetHullPoints( &boxHull.base ), boxHull.base.vertexCount, 0.0f };
+		b3NonlinearMotion staticA = { .start = b3Transform_identity };
+
+		// Direct linear drop (lands at distance == 0 on iter == 1 with !resolvedNormal).
+		b3NonlinearMotion drop = {
+			.start = { { 1.6f, floorTop + 0.35f, 1.6f }, b3Quat_identity },
+			.linearVelocity = { 0.0f, -1.0f, 0.0f },
+		};
+		b3NonlinearCastOutput linHit = b3VoxelCastNonlinear( floorData, &staticA, &boxProxy, &drop, 1.0f, 0.0f, true );
+		ENSURE( linHit.hit && b3AbsFloat( linHit.fraction - 0.27f ) < 2.0e-3f && linHit.normalA.y > 0.99f );
+
+		// 500 random linear/rotating drops onto the floor: must achieve 500/500 hits.
+		uint32_t rng = 0x51A9BEEFu;
+		int hits = 0;
+		for ( int i = 0; i < 500; ++i )
+		{
+			rng = rng * 1664525u + 1013904223u;
+			float rx = 0.6f + 2.0f * ( (float)( rng & 0xFFFFu ) / 65535.0f );
+			rng = rng * 1664525u + 1013904223u;
+			float rz = 0.6f + 2.0f * ( (float)( rng & 0xFFFFu ) / 65535.0f );
+			rng = rng * 1664525u + 1013904223u;
+			float ry = floorTop + 0.25f + 0.5f * ( (float)( rng & 0xFFFFu ) / 65535.0f );
+			rng = rng * 1664525u + 1013904223u;
+			float ax = ( (float)( rng & 0xFFFFu ) / 65535.0f - 0.5f ) * 2.0f;
+			rng = rng * 1664525u + 1013904223u;
+			float ay = ( (float)( rng & 0xFFFFu ) / 65535.0f - 0.5f ) * 2.0f;
+			rng = rng * 1664525u + 1013904223u;
+			float az = ( (float)( rng & 0xFFFFu ) / 65535.0f - 0.5f ) * 2.0f;
+			rng = rng * 1664525u + 1013904223u;
+			float angle = 3.14159f * ( (float)( rng & 0xFFFFu ) / 65535.0f );
+			b3Vec3 axis = { ax, ay, az };
+			if ( b3LengthSquared( axis ) < 1.0e-6f )
+			{
+				axis = (b3Vec3){ 0.0f, 1.0f, 0.0f };
+			}
+			b3Quat q = b3MakeQuatFromAxisAngle( b3Normalize( axis ), angle );
+			b3Vec3 omega = b3Vec3_zero;
+			if ( ( i & 1 ) != 0 )
+			{
+				rng = rng * 1664525u + 1013904223u;
+				float wx = ( (float)( rng & 0xFFFFu ) / 65535.0f - 0.5f ) * 6.0f;
+				rng = rng * 1664525u + 1013904223u;
+				float wz = ( (float)( rng & 0xFFFFu ) / 65535.0f - 0.5f ) * 6.0f;
+				omega = (b3Vec3){ wx, 0.0f, wz };
+			}
+			b3NonlinearMotion m = {
+				.start = { { rx, ry, rz }, q },
+				.linearVelocity = { 0.0f, -1.2f, 0.0f },
+				.angularVelocity = omega,
+			};
+			b3NonlinearCastOutput h = b3VoxelCastNonlinear( floorData, &staticA, &boxProxy, &m, 1.0f, 0.0f, true );
+			if ( h.hit && h.normalA.y > 0.99f )
+			{
+				++hits;
+			}
+		}
+		ENSURE( hits == 500 );
+		b3DestroyVoxelData( floorData );
+	}
+
 	return 0;
 }
 

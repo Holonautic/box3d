@@ -362,7 +362,9 @@ static b3NonlinearCastOutput b3ShapeCastNonlinearCore( const b3NonlinearPrecomp*
 				if ( iter > 0 )
 				{
 					// Reject mid-sweep hits arriving on the backside of a one-sided exposed voxel face.
-					if ( !resolvedNormal || b3Dot( nA, hintWorld ) <= 0.0f )
+					// When totalRadius == 0, t += gap / vUpper can land at distance == 0 with !resolvedNormal
+					// while nA already carries the valid outward normal from the prior iteration.
+					if ( b3Dot( nA, hintWorld ) <= 0.0f )
 					{
 						return out;
 					}
