@@ -15,9 +15,205 @@
 #include <float.h>
 #include <math.h>
 
+static inline bool b3IsValidNonlinearMotion( const b3NonlinearMotion* m )
+{
+	return m != NULL && b3IsValidTransform( m->start ) && b3IsValidVec3( m->localCenter ) &&
+		   b3IsValidVec3( m->linearVelocity ) && b3IsValidVec3( m->angularVelocity );
+}
+
+static inline bool b3IsValidProxy( const b3ShapeProxy* proxy )
+{
+	if ( proxy == NULL || proxy->count <= 0 || proxy->points == NULL || !b3IsValidFloat( proxy->radius ) ||
+		 proxy->radius < 0.0f )
+	{
+		return false;
+	}
+	for ( int i = 0; i < proxy->count; ++i )
+	{
+		if ( !b3IsValidVec3( proxy->points[i] ) )
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+static inline b3Quat b3QuatFromMat3( b3Vec3 cx, b3Vec3 cy, b3Vec3 cz )
+{
+	float trace = cx.x + cy.y + cz.z;
+	b3Quat q;
+	if ( trace > 0.0f )
+	{
+		float s = 0.5f / sqrtf( trace + 1.0f );
+		q.s = 0.25f / s;
+		q.v.x = ( cy.z - cz.y ) * s;
+		q.v.y = ( cz.x - cx.z ) * s;
+		q.v.z = ( cx.y - cy.x ) * s;
+	}
+	else if ( cx.x > cy.y && cx.x > cz.z )
+	{
+		float s = 2.0f * sqrtf( b3MaxFloat( 1.0f + cx.x - cy.y - cz.z, 1.0e-12f ) );
+		q.s = ( cy.z - cz.y ) / s;
+		q.v.x = 0.25f * s;
+		q.v.y = ( cy.x + cx.y ) / s;
+		q.v.z = ( cz.x + cx.z ) / s;
+	}
+	else if ( cy.y > cz.z )
+	{
+		float s = 2.0f * sqrtf( b3MaxFloat( 1.0f + cy.y - cx.x - cz.z, 1.0e-12f ) );
+		q.s = ( cz.x - cx.z ) / s;
+		q.v.x = ( cy.x + cx.y ) / s;
+		q.v.y = 0.25f * s;
+		q.v.z = ( cz.y + cy.z ) / s;
+	}
+	else
+	{
+		float s = 2.0f * sqrtf( b3MaxFloat( 1.0f + cz.z - cx.x - cy.y, 1.0e-12f ) );
+		q.s = ( cx.y - cy.x ) / s;
+		q.v.x = ( cz.x + cx.z ) / s;
+		q.v.y = ( cz.y + cy.z ) / s;
+		q.v.z = 0.25f * s;
+	}
+	return b3NormalizeQuat( q );
+}
+
+// Recover an exact sphere, capsule, or oriented box descriptor from a convex proxy point cloud
+// with zero heap allocation so t = 0 deep-core overlaps use SAT/manifold normals instead of centroid deltas.
+static bool b3TryProxyToContactGeom( const b3ShapeProxy* proxy, b3Transform xf, b3ContactGeom* outGeom,
+									 b3Transform* outXf )
+{
+	*outGeom = (b3ContactGeom){ 0 };
+	*outXf = xf;
+	if ( proxy->count == 1 )
+	{
+		outGeom->type = b3_contactGeomSphere;
+		outGeom->sphere = (b3Sphere){ proxy->points[0], proxy->radius };
+		return true;
+	}
+	if ( proxy->count == 2 )
+	{
+		outGeom->type = b3_contactGeomCapsule;
+		outGeom->capsule = (b3Capsule){ proxy->points[0], proxy->points[1], proxy->radius };
+		return true;
+	}
+	if ( proxy->count == 8 )
+	{
+		b3Vec3 c = b3Vec3_zero;
+		for ( int i = 0; i < 8; ++i )
+		{
+			c = b3Add( c, proxy->points[i] );
+		}
+		c = b3MulSV( 0.125f, c );
+
+		// Pick 3 mutually orthogonal edge vectors starting from vertex 0.
+		b3Vec3 p0 = proxy->points[0];
+		b3Vec3 u[3] = { b3Vec3_zero, b3Vec3_zero, b3Vec3_zero };
+		float len[3] = { 0.0f, 0.0f, 0.0f };
+		int found = 0;
+		// Sort candidates by length squared so face/body diagonals are never picked before edges.
+		int order[7] = { 1, 2, 3, 4, 5, 6, 7 };
+		float d2s[7];
+		for ( int i = 0; i < 7; ++i )
+		{
+			d2s[i] = b3DistanceSquared( proxy->points[order[i]], p0 );
+		}
+		for ( int i = 1; i < 7; ++i )
+		{
+			int ko = order[i];
+			float kd = d2s[i];
+			int j = i - 1;
+			while ( j >= 0 && d2s[j] > kd )
+			{
+				order[j + 1] = order[j];
+				d2s[j + 1] = d2s[j];
+				--j;
+			}
+			order[j + 1] = ko;
+			d2s[j + 1] = kd;
+		}
+		for ( int i = 0; i < 7 && found < 3; ++i )
+		{
+			b3Vec3 d = b3Sub( proxy->points[order[i]], p0 );
+			float l = sqrtf( d2s[i] );
+			if ( l <= 1.0e-6f )
+			{
+				continue;
+			}
+			b3Vec3 dir = b3MulSV( 1.0f / l, d );
+			bool ortho = true;
+			for ( int k = 0; k < found; ++k )
+			{
+				if ( b3AbsFloat( b3Dot( dir, u[k] ) ) > 1.0e-3f )
+				{
+					ortho = false;
+					break;
+				}
+			}
+			if ( ortho )
+			{
+				u[found] = dir;
+				len[found] = l;
+				found++;
+			}
+		}
+		if ( found != 3 )
+		{
+			return false;
+		}
+
+		// Verify all 8 vertices match the recovered OBB corners p0 + {0,1}*e0 + {0,1}*e1 + {0,1}*e2.
+		float tol = b3MaxFloat( 1.0e-4f, 1.0e-3f * b3MaxFloat( len[0], b3MaxFloat( len[1], len[2] ) ) );
+		uint32_t matchedMask = 0u;
+		for ( int i = 0; i < 8; ++i )
+		{
+			b3Vec3 rel = b3Sub( proxy->points[i], p0 );
+			int bits = 0;
+			bool ok = true;
+			for ( int k = 0; k < 3; ++k )
+			{
+				float proj = b3Dot( rel, u[k] );
+				if ( b3AbsFloat( proj ) <= tol )
+				{
+					// 0 bit
+				}
+				else if ( b3AbsFloat( proj - len[k] ) <= tol )
+				{
+					bits |= ( 1 << k );
+				}
+				else
+				{
+					ok = false;
+					break;
+				}
+			}
+			if ( !ok )
+			{
+				return false;
+			}
+			matchedMask |= ( 1u << bits );
+		}
+		if ( matchedMask != 0xFFu )
+		{
+			return false;
+		}
+		if ( b3Dot( b3Cross( u[0], u[1] ), u[2] ) < 0.0f )
+		{
+			u[2] = b3Neg( u[2] );
+		}
+		b3Quat localQ = b3QuatFromMat3( u[0], u[1], u[2] );
+		b3Transform localXf = { c, localQ };
+		outGeom->type = b3_contactGeomBox;
+		outGeom->boxHalf = (b3Vec3){ 0.5f * len[0], 0.5f * len[1], 0.5f * len[2] };
+		outGeom->boxRadius = proxy->radius;
+		*outXf = b3MulTransforms( xf, localXf );
+		return true;
+	}
+	return false;
+}
+
 b3Transform b3GetNonlinearTransform( const b3NonlinearMotion* motion, float t )
 {
-	if ( motion == NULL )
+	if ( !b3IsValidNonlinearMotion( motion ) || !b3IsValidFloat( t ) )
 	{
 		return b3Transform_identity;
 	}
@@ -108,14 +304,15 @@ static b3NonlinearCastOutput b3ShapeCastNonlinearCore( const b3NonlinearPrecomp*
 	b3NonlinearCastOutput out = { 0 };
 	out.triangleIndex = -1;
 	out.childIndex = 0;
-	if ( proxyA->count <= 0 || proxyB->count <= 0 || maxFraction < 0.0f )
+	if ( proxyA->count <= 0 || proxyB->count <= 0 || !b3IsValidFloat( maxFraction ) || !( maxFraction >= 0.0f ) ||
+		 !b3IsValidFloat( targetDistance ) || targetDistance < 0.0f )
 	{
 		return out;
 	}
 
-	float totalRadius = proxyA->radius + proxyB->radius + b3MaxFloat( 0.0f, targetDistance );
+	float totalRadius = proxyA->radius + proxyB->radius + targetDistance;
 	const float hitTol = 1.0e-4f;
-	const int maxIter = 48;
+	const int maxIter = 256;
 	float t = 0.0f;
 	float prevT = 0.0f;
 
@@ -147,36 +344,84 @@ static b3NonlinearCastOutput b3ShapeCastNonlinearCore( const b3NonlinearPrecomp*
 		if ( gap <= hitTol )
 		{
 			b3Vec3 nA = lastNormalA;
-			if ( distOut.distance > 1.0e-5f && b3LengthSquared( distOut.normal ) > 1.0e-12f )
-			{
-				nA = b3Normalize( b3RotateVector( xfA.q, distOut.normal ) );
-			}
-			else if ( iter == 0 && hasHintNormalA && b3LengthSquared( hintNormalA ) > 1.0e-12f )
-			{
-				nA = b3Normalize( b3RotateVector( xfA.q, hintNormalA ) );
-			}
-			else if ( iter == 0 )
-			{
-				b3Vec3 dCent = b3Sub( b3TransformPoint( xfB, p->meanB ),
-									  b3TransformPoint( xfA, b3ProxyMeanPoint( proxyA ) ) );
-				if ( b3LengthSquared( dCent ) > 1.0e-10f )
-				{
-					nA = b3Normalize( dCent );
-				}
-				else
-				{
-					b3Vec3 vRel = b3Sub( p->mA.linearVelocity, p->mB.linearVelocity );
-					if ( b3LengthSquared( vRel ) > 1.0e-10f )
-					{
-						nA = b3Normalize( vRel );
-					}
-				}
-			}
-
 			b3Vec3 lpA = distOut.pointA;
 			b3Vec3 lpB = b3InvTransformPoint( distIn.transform, distOut.pointB );
 			b3Vec3 wA = b3MulAdd( b3TransformPoint( xfA, lpA ), proxyA->radius, nA );
 			b3Vec3 wB = b3MulAdd( b3TransformPoint( xfA, distOut.pointB ), -proxyB->radius, nA );
+			bool resolvedNormal = false;
+
+			if ( distOut.distance > 1.0e-5f && b3LengthSquared( distOut.normal ) > 1.0e-12f )
+			{
+				nA = b3Normalize( b3RotateVector( xfA.q, distOut.normal ) );
+				resolvedNormal = true;
+			}
+
+			if ( hasHintNormalA && b3LengthSquared( hintNormalA ) > 1.0e-12f )
+			{
+				b3Vec3 hintWorld = b3Normalize( b3RotateVector( xfA.q, hintNormalA ) );
+				if ( iter > 0 )
+				{
+					// Reject mid-sweep hits arriving on the backside of a one-sided exposed voxel face.
+					if ( !resolvedNormal || b3Dot( nA, hintWorld ) <= 0.0f )
+					{
+						return out;
+					}
+				}
+				else if ( !resolvedNormal || b3Dot( nA, hintWorld ) < 0.0f )
+				{
+					// When penetrating from the solid side at t = 0, orient against the outward face normal
+					// so escaping outward is permitted and inward dives report the outward normal.
+					nA = hintWorld;
+					resolvedNormal = true;
+				}
+			}
+			else if ( iter == 0 && !resolvedNormal )
+			{
+				b3ContactGeom gA, gB;
+				b3Transform xA, xB;
+				if ( b3TryProxyToContactGeom( proxyA, xfA, &gA, &xA ) &&
+					 b3TryProxyToContactGeom( proxyB, xfB, &gB, &xB ) )
+				{
+					b3ShapeContactOutput cOut = b3ShapeContact( &gA, xA, &gB, xB, FLT_MAX );
+					if ( cOut.hit && b3LengthSquared( cOut.normalA ) > 1.0e-12f )
+					{
+						nA = b3Normalize( cOut.normalA );
+						wA = cOut.pointA;
+						wB = cOut.pointB;
+						lpA = b3InvTransformPoint( xfA, wA );
+						lpB = b3InvTransformPoint( xfB, wB );
+						resolvedNormal = true;
+					}
+				}
+				if ( !resolvedNormal )
+				{
+					b3Vec3 dCent = b3Sub( b3TransformPoint( xfB, p->meanB ),
+										  b3TransformPoint( xfA, b3ProxyMeanPoint( proxyA ) ) );
+					if ( b3LengthSquared( dCent ) > 1.0e-10f )
+					{
+						nA = b3Normalize( dCent );
+					}
+					else
+					{
+						b3Vec3 vRel = b3Sub( p->mA.linearVelocity, p->mB.linearVelocity );
+						if ( b3LengthSquared( vRel ) > 1.0e-10f )
+						{
+							nA = b3Normalize( vRel );
+						}
+					}
+				}
+			}
+
+			if ( !hasHintNormalA && distOut.distance > 1.0e-5f )
+			{
+				wA = b3MulAdd( b3TransformPoint( xfA, lpA ), proxyA->radius, nA );
+				wB = b3MulAdd( b3TransformPoint( xfA, distOut.pointB ), -proxyB->radius, nA );
+			}
+			else if ( hasHintNormalA )
+			{
+				wA = b3MulAdd( b3TransformPoint( xfA, lpA ), proxyA->radius, nA );
+				wB = b3MulAdd( b3TransformPoint( xfA, distOut.pointB ), -proxyB->radius, nA );
+			}
 
 			if ( iter == 0 && !stopAtPenetration )
 			{
@@ -242,8 +487,10 @@ b3NonlinearCastOutput b3ShapeCastNonlinearPair( const b3NonlinearCastPairInput* 
 {
 	b3NonlinearCastOutput out = { 0 };
 	out.triangleIndex = -1;
-	if ( input == NULL || input->proxyA.count <= 0 || input->proxyB.count <= 0 ||
-		 input->proxyA.points == NULL || input->proxyB.points == NULL || input->maxFraction < 0.0f )
+	if ( input == NULL || !b3IsValidProxy( &input->proxyA ) || !b3IsValidProxy( &input->proxyB ) ||
+		 !b3IsValidNonlinearMotion( &input->motionA ) || !b3IsValidNonlinearMotion( &input->motionB ) ||
+		 !b3IsValidFloat( input->maxFraction ) || !( input->maxFraction >= 0.0f ) ||
+		 !b3IsValidFloat( input->targetDistance ) || input->targetDistance < 0.0f )
 	{
 		return out;
 	}
@@ -275,6 +522,31 @@ static int b3ContactGeomRank( b3ContactGeomType t )
 	}
 }
 
+static bool b3IsValidContactGeom( const b3ContactGeom* g )
+{
+	if ( g == NULL )
+	{
+		return false;
+	}
+	switch ( g->type )
+	{
+		case b3_contactGeomSphere:
+			return b3IsValidVec3( g->sphere.center ) && b3IsValidFloat( g->sphere.radius ) && g->sphere.radius >= 0.0f;
+		case b3_contactGeomCapsule:
+			return b3IsValidVec3( g->capsule.center1 ) && b3IsValidVec3( g->capsule.center2 ) &&
+				   b3IsValidFloat( g->capsule.radius ) && g->capsule.radius >= 0.0f;
+		case b3_contactGeomBox:
+			return b3IsValidVec3( g->boxHalf ) && g->boxHalf.x >= 0.0f && g->boxHalf.y >= 0.0f && g->boxHalf.z >= 0.0f &&
+				   b3IsValidFloat( g->boxRadius ) && g->boxRadius >= 0.0f;
+		case b3_contactGeomHull:
+			return g->hull != NULL;
+		case b3_contactGeomVoxel:
+			return g->voxel != NULL;
+		default:
+			return false;
+	}
+}
+
 static b3ShapeProxy b3ContactGeomToProxy( const b3ContactGeom* g, b3Vec3 boxPts[8] )
 {
 	b3ShapeProxy p = { 0 };
@@ -284,20 +556,20 @@ static b3ShapeProxy b3ContactGeomToProxy( const b3ContactGeom* g, b3Vec3 boxPts[
 			boxPts[0] = g->sphere.center;
 			p.points = boxPts;
 			p.count = 1;
-			p.radius = b3MaxFloat( g->sphere.radius, 0.0f );
+			p.radius = g->sphere.radius;
 			break;
 		case b3_contactGeomCapsule:
 			boxPts[0] = g->capsule.center1;
 			boxPts[1] = g->capsule.center2;
 			p.points = boxPts;
 			p.count = 2;
-			p.radius = b3MaxFloat( g->capsule.radius, 0.0f );
+			p.radius = g->capsule.radius;
 			break;
 		case b3_contactGeomBox:
 		{
-			float hx = b3MaxFloat( g->boxHalf.x, 0.0f );
-			float hy = b3MaxFloat( g->boxHalf.y, 0.0f );
-			float hz = b3MaxFloat( g->boxHalf.z, 0.0f );
+			float hx = g->boxHalf.x;
+			float hy = g->boxHalf.y;
+			float hz = g->boxHalf.z;
 			boxPts[0] = (b3Vec3){ -hx, -hy, -hz };
 			boxPts[1] = (b3Vec3){ hx, -hy, -hz };
 			boxPts[2] = (b3Vec3){ -hx, hy, -hz };
@@ -308,16 +580,13 @@ static b3ShapeProxy b3ContactGeomToProxy( const b3ContactGeom* g, b3Vec3 boxPts[
 			boxPts[7] = (b3Vec3){ hx, hy, hz };
 			p.points = boxPts;
 			p.count = 8;
-			p.radius = b3MaxFloat( g->boxRadius, 0.0f );
+			p.radius = g->boxRadius;
 			break;
 		}
 		case b3_contactGeomHull:
-			if ( g->hull != NULL )
-			{
-				p.points = b3GetHullPoints( g->hull );
-				p.count = g->hull->vertexCount;
-				p.radius = 0.0f;
-			}
+			p.points = b3GetHullPoints( g->hull );
+			p.count = g->hull->vertexCount;
+			p.radius = 0.0f;
 			break;
 		default:
 			break;
@@ -334,24 +603,14 @@ b3ShapeContactOutput b3ShapeContact( const b3ContactGeom* geomA, b3Transform tra
 									 const b3ContactGeom* geomB, b3Transform transformB, float maxDistance )
 {
 	b3ShapeContactOutput out = { 0 };
-	if ( geomA == NULL || geomB == NULL )
+	if ( !b3IsValidContactGeom( geomA ) || !b3IsValidContactGeom( geomB ) ||
+		 !b3IsValidTransform( transformA ) || !b3IsValidTransform( transformB ) ||
+		 !b3IsValidFloat( maxDistance ) )
 	{
 		return out;
 	}
 	int rankA = b3ContactGeomRank( geomA->type );
 	int rankB = b3ContactGeomRank( geomB->type );
-	if ( rankA < 0 || rankB < 0 )
-	{
-		return out;
-	}
-	if ( geomA->type == b3_contactGeomHull && geomA->hull == NULL )
-	{
-		return out;
-	}
-	if ( geomB->type == b3_contactGeomHull && geomB->hull == NULL )
-	{
-		return out;
-	}
 
 	// Orient higher-rank geometry as reference A so dispatch covers each unordered pair once.
 	bool swapped = ( rankB > rankA );
@@ -361,10 +620,10 @@ b3ShapeContactOutput b3ShapeContact( const b3ContactGeom* geomA, b3Transform tra
 	b3Transform xfInc = swapped ? transformA : transformB;
 	b3Transform xfIncToRef = b3InvMulTransforms( xfRef, xfInc );
 
-	// Voxel vs convex path (zero heap allocation via 16 KiB stack buffer inside b3CollideVoxelAndShape).
+	// Voxel vs convex path (zero heap allocation via 16 KiB stack buffer inside b3CollideVoxelAndShapeSpec).
 	if ( refG->type == b3_contactGeomVoxel )
 	{
-		if ( incG->type == b3_contactGeomVoxel || refG->voxel == NULL || refG->voxel->solidCellCount <= 0 )
+		if ( incG->type == b3_contactGeomVoxel || refG->voxel->solidCellCount <= 0 )
 		{
 			return out;
 		}
@@ -385,7 +644,7 @@ b3ShapeContactOutput b3ShapeContact( const b3ContactGeom* geomA, b3Transform tra
 				boxInc = b3MakeClampedBoxHull( incG->boxHalf );
 				shapeInc.type = b3_hullShape;
 				shapeInc.hull = &boxInc.base;
-				extraInc = b3MaxFloat( incG->boxRadius, 0.0f );
+				extraInc = incG->boxRadius;
 				break;
 			case b3_contactGeomHull:
 				shapeInc.type = b3_hullShape;
@@ -394,8 +653,12 @@ b3ShapeContactOutput b3ShapeContact( const b3ContactGeom* geomA, b3Transform tra
 			default:
 				return out;
 		}
+		float reqSpec = ( maxDistance > 1.0e4f || extraInc > 1.0e4f || maxDistance + extraInc > 1.0e4f )
+							? 1.0e4f
+							: ( maxDistance + extraInc );
+		float specDist = b3MaxFloat( B3_SPECULATIVE_DISTANCE, reqSpec );
 		b3Manifold ms[B3_MAX_MANIFOLDS];
-		int mc = b3CollideVoxelAndShape( ms, B3_MAX_MANIFOLDS, refG->voxel, &shapeInc, xfIncToRef, true );
+		int mc = b3CollideVoxelAndShapeSpec( ms, B3_MAX_MANIFOLDS, refG->voxel, &shapeInc, xfIncToRef, specDist );
 		bool found = false;
 		float bestSep = FLT_MAX;
 		b3Vec3 bestN = { 0.0f, 1.0f, 0.0f };
@@ -425,8 +688,11 @@ b3ShapeContactOutput b3ShapeContact( const b3ContactGeom* geomA, b3Transform tra
 		{
 			return out;
 		}
-		b3Vec3 pRefW = b3TransformPoint( xfRef, bestA );
-		b3Vec3 pIncW = b3MulAdd( b3TransformPoint( xfRef, bestB ), -extraInc, b3RotateVector( xfRef.q, bestN ) );
+		b3Vec3 mid = b3Lerp( bestA, bestB, 0.5f );
+		b3Vec3 pRefLoc = b3MulAdd( mid, -0.5f * bestSep, bestN );
+		b3Vec3 pIncLoc = b3MulAdd( mid, 0.5f * bestSep - extraInc, bestN );
+		b3Vec3 pRefW = b3TransformPoint( xfRef, pRefLoc );
+		b3Vec3 pIncW = b3TransformPoint( xfRef, pIncLoc );
 		b3Vec3 nRefW = b3RotateVector( xfRef.q, bestN );
 		if ( swapped )
 		{
@@ -507,7 +773,7 @@ b3ShapeContactOutput b3ShapeContact( const b3ContactGeom* geomA, b3Transform tra
 	{
 		boxRef = b3MakeClampedBoxHull( refG->boxHalf );
 		hullRef = &boxRef.base;
-		extraRef = b3MaxFloat( refG->boxRadius, 0.0f );
+		extraRef = refG->boxRadius;
 	}
 	else if ( refG->type == b3_contactGeomHull )
 	{
@@ -518,7 +784,7 @@ b3ShapeContactOutput b3ShapeContact( const b3ContactGeom* geomA, b3Transform tra
 	{
 		boxInc = b3MakeClampedBoxHull( incG->boxHalf );
 		hullInc = &boxInc.base;
-		extraInc = b3MaxFloat( incG->boxRadius, 0.0f );
+		extraInc = incG->boxRadius;
 	}
 	else if ( incG->type == b3_contactGeomHull )
 	{

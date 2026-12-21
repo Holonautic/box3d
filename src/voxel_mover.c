@@ -710,13 +710,26 @@ b3NonlinearCastOutput b3VoxelCastNonlinear( const b3VoxelData* dataA, const b3No
 	b3NonlinearCastOutput best = { 0 };
 	best.triangleIndex = -1;
 	if ( dataA == NULL || dataA->solidCellCount <= 0 || motionA == NULL || proxyB == NULL || proxyB->count <= 0 ||
-		 proxyB->points == NULL || motionB == NULL || maxFraction <= 0.0f )
+		 proxyB->points == NULL || motionB == NULL || !b3IsValidFloat( maxFraction ) || !( maxFraction >= 0.0f ) ||
+		 !b3IsValidFloat( targetDistance ) || targetDistance < 0.0f || !b3IsValidFloat( proxyB->radius ) ||
+		 proxyB->radius < 0.0f || !b3IsValidVec3( motionA->start.p ) || !b3IsValidQuat( motionA->start.q ) ||
+		 !b3IsValidVec3( motionA->localCenter ) || !b3IsValidVec3( motionA->linearVelocity ) ||
+		 !b3IsValidVec3( motionA->angularVelocity ) || !b3IsValidVec3( motionB->start.p ) ||
+		 !b3IsValidQuat( motionB->start.q ) || !b3IsValidVec3( motionB->localCenter ) ||
+		 !b3IsValidVec3( motionB->linearVelocity ) || !b3IsValidVec3( motionB->angularVelocity ) )
 	{
 		return best;
 	}
+	for ( int i = 0; i < proxyB->count; ++i )
+	{
+		if ( !b3IsValidVec3( proxyB->points[i] ) )
+		{
+			return best;
+		}
+	}
 
-	float extraR = b3MaxFloat( 0.0f, targetDistance );
-	float inflateR = b3MaxFloat( 0.0f, proxyB->radius ) + extraR;
+	float extraR = targetDistance;
+	float inflateR = proxyB->radius + extraR;
 
 	b3Transform xfA0 = b3GetNonlinearTransform( motionA, 0.0f );
 	b3Transform xfB0 = b3GetNonlinearTransform( motionB, 0.0f );
@@ -729,15 +742,17 @@ b3NonlinearCastOutput b3VoxelCastNonlinear( const b3VoxelData* dataA, const b3No
 	b3Transform relMid = b3InvMulTransforms( xfAmid, xfBmid );
 	b3Transform rel1 = b3InvMulTransforms( xfA1, xfB1 );
 
-	// Union AABB at t=0, t=0.5*maxFraction, t=maxFraction plus exact half-arc rotational bow
-	// so large swings (e.g. 120 deg sword arc) never cull mid-arc grazes.
+	// Union AABB at t=0, t=0.5*maxFraction, t=maxFraction plus centripetal, Coriolis, and
+	// combined rotational bow terms so large arcs and rotating voxel bodies never cull mid-arc hits.
 	b3AABB localSwept = b3AABB_Union( b3VoxProxyAABBAt( proxyB, rel0 ),
 									  b3AABB_Union( b3VoxProxyAABBAt( proxyB, relMid ), b3VoxProxyAABBAt( proxyB, rel1 ) ) );
 
 	float thetaA = b3Length( motionA->angularVelocity ) * maxFraction;
 	float thetaB = b3Length( motionB->angularVelocity ) * maxFraction;
+	float halfThetaA = 0.5f * thetaA;
+	float halfThetaB = 0.5f * thetaB;
 	float bowB = 0.0f;
-	if ( thetaB > 1.0e-5f )
+	if ( thetaA + thetaB > 1.0e-5f )
 	{
 		float rMaxB2 = 0.0f;
 		for ( int i = 0; i < proxyB->count; ++i )
@@ -749,8 +764,8 @@ b3NonlinearCastOutput b3VoxelCastNonlinear( const b3VoxelData* dataA, const b3No
 			}
 		}
 		float rMaxB = sqrtf( rMaxB2 );
-		float halfThetaB = 0.5f * thetaB;
-		bowB = b3MinFloat( 0.125f * rMaxB * halfThetaB * halfThetaB, 2.0f * rMaxB );
+		float halfSum = halfThetaA + halfThetaB;
+		bowB = rMaxB * b3MinFloat( 0.125f * halfSum * halfSum, 2.0f );
 	}
 	float bowA = 0.0f;
 	if ( thetaA > 1.0e-5f )
@@ -770,8 +785,10 @@ b3NonlinearCastOutput b3VoxelCastNonlinear( const b3VoxelData* dataA, const b3No
 			}
 		}
 		float rMaxA = sqrtf( rMaxA2 );
-		float halfThetaA = 0.5f * thetaA;
-		bowA = b3MinFloat( 0.125f * rMaxA * halfThetaA * halfThetaA, 2.0f * rMaxA );
+		float vRelMag = b3Length( b3Sub( motionB->linearVelocity, motionA->linearVelocity ) );
+		float centripetal = rMaxA * b3MinFloat( 0.125f * halfThetaA * halfThetaA, 2.0f );
+		float coriolis = b3MinFloat( 0.125f * halfThetaA * vRelMag * maxFraction, 2.0f * vRelMag * maxFraction );
+		bowA = centripetal + coriolis;
 	}
 	localSwept = b3AABB_Inflate( localSwept, bowA + bowB + inflateR + 1.0e-3f );
 
@@ -787,10 +804,15 @@ b3NonlinearCastOutput b3VoxelCastNonlinear( const b3VoxelData* dataA, const b3No
 		b3ShapeProxy inflatedProxy = { proxyB->points, proxyB->count, inflateR };
 		int hitCell[3] = { 0, 0, 0 };
 		b3Vec3 hitPt = b3Vec3_zero;
-		if ( b3OverlapVoxelAt( dataA, rel0, &inflatedProxy, hitCell, &hitPt ) )
+		// b3OverlapVoxelAt calls b3MakeLocalProxy, which expects A -> B (invert rel0 = B -> A).
+		if ( b3OverlapVoxelAt( dataA, b3InvertTransform( rel0 ), &inflatedProxy, hitCell, &hitPt ) )
 		{
 			b3Vec3 worldPt = b3TransformPoint( xfA0, hitPt );
-			b3Vec3 vRel = b3Sub( motionA->linearVelocity, motionB->linearVelocity );
+			b3Vec3 cA0 = b3TransformPoint( xfA0, motionA->localCenter );
+			b3Vec3 cB0 = b3TransformPoint( xfB0, motionB->localCenter );
+			b3Vec3 vPtA = b3Add( motionA->linearVelocity, b3Cross( motionA->angularVelocity, b3Sub( worldPt, cA0 ) ) );
+			b3Vec3 vPtB = b3Add( motionB->linearVelocity, b3Cross( motionB->angularVelocity, b3Sub( worldPt, cB0 ) ) );
+			b3Vec3 vRel = b3Sub( vPtA, vPtB );
 			b3Vec3 nW = b3LengthSquared( vRel ) > 1.0e-10f ? b3Normalize( vRel ) : (b3Vec3){ 0.0f, 1.0f, 0.0f };
 			best.pointA = worldPt;
 			best.pointB = worldPt;
@@ -962,6 +984,10 @@ b3NonlinearCastOutput b3VoxelCastNonlinear( const b3VoxelData* dataA, const b3No
 							b3Transform xfAt = b3GetNonlinearTransform( motionA, out.fraction );
 							b3Vec3 lp = out.localPointA;
 							b3Vec3 ln = b3InvRotateVector( xfAt.q, out.normalA );
+							if ( out.fraction > 0.0f && b3Dot( ln, b3_voxelFaceNormals[d] ) <= 0.0f )
+							{
+								continue;
+							}
 							int uc0 = uTile + du0;
 							int uc1 = uTile + du0 + runLen;
 							int vc0 = vTile + dv;

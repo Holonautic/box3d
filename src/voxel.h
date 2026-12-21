@@ -833,6 +833,8 @@ b3TOIOutput b3VoxelTimeOfImpact( const b3VoxelData* data, const b3Shape* shapeB,
 // Narrowphase entry points (voxel_pair.c).
 int b3CollideVoxelInternal( b3Manifold* outManifolds, int maxManifolds, const b3VoxelData* data, const b3Shape* shapeB,
 							b3Transform xfBtoA, bool enableSpeculative, b3Arena* arena );
+int b3CollideVoxelAndShapeSpec( b3Manifold* manifolds, int capacity, const b3VoxelData* data, const b3Shape* shapeB,
+								b3Transform transformBtoA, float specDist );
 bool b3ComputeVoxelManifolds( b3World* world, b3Contact* contact, const b3Shape* shapeA, const b3WorldTransform* transformA,
 							  const b3Shape* shapeB, const b3WorldTransform* transformB, b3Vec3 localCenterB,
 							  bool enableSpeculative, bool flip, const b3Transform* cachedXfBtoA,

@@ -3308,7 +3308,226 @@ static int TestNonlinearCastAndContact( void )
 		ENSURE( vc.hit && vc.normalA.y > 0.99f && vc.distance < -0.028f );
 		b3ShapeContactOutput cv = b3ShapeContact( &capG, capXf, &voxG, b3Transform_identity, 0.0f );
 		ENSURE( cv.hit && cv.normalA.y < -0.99f && b3AbsFloat( cv.distance - vc.distance ) < 1.0e-4f );
+		ENSURE_SMALL( b3Dot( b3Sub( vc.pointB, vc.pointA ), vc.normalA ) - vc.distance, 1.0e-3f );
+		ENSURE_SMALL( b3Dot( b3Sub( cv.pointB, cv.pointA ), cv.normalA ) - cv.distance, 1.0e-3f );
+
+		// [WARN-1] RoundedBox penetrating 5 mm and sphere 6 cm above floor with maxDistance = 0.15.
+		b3ContactGeom rBox = { .type = b3_contactGeomBox, .boxHalf = { 0.10f, 0.10f, 0.10f }, .boxRadius = 0.05f };
+		b3Transform rbXf = { { 1.6f, floorTop + 0.145f, 1.6f }, b3Quat_identity };
+		b3ShapeContactOutput rbc = b3ShapeContact( &voxG, b3Transform_identity, &rBox, rbXf, 0.05f );
+		ENSURE( rbc.hit && b3AbsFloat( rbc.distance - ( -0.005f ) ) < 1.0e-3f && rbc.normalA.y > 0.99f );
+		ENSURE_SMALL( b3Dot( b3Sub( rbc.pointB, rbc.pointA ), rbc.normalA ) - rbc.distance, 1.0e-3f );
+
+		b3ContactGeom sHigh = { .type = b3_contactGeomSphere, .sphere = { b3Vec3_zero, 0.05f } };
+		b3Transform shXf = { { 1.6f, floorTop + 0.11f, 1.6f }, b3Quat_identity };
+		b3ShapeContactOutput shc = b3ShapeContact( &voxG, b3Transform_identity, &sHigh, shXf, 0.15f );
+		ENSURE( shc.hit && b3AbsFloat( shc.distance - 0.06f ) < 1.0e-3f && shc.normalA.y > 0.99f );
+		ENSURE_SMALL( b3Dot( b3Sub( shc.pointB, shc.pointA ), shc.normalA ) - shc.distance, 1.0e-3f );
+
+		b3ShapeContactOutput infc = b3ShapeContact( &voxG, b3Transform_identity, &rBox, rbXf, FLT_MAX );
+		ENSURE( infc.hit && b3AbsFloat( infc.distance - ( -0.005f ) ) < 1.0e-3f && infc.normalA.y > 0.99f );
+
 		b3DestroyVoxelData( floorData );
+	}
+
+	// 6. [BLOCKER-1] b3OverlapVoxelAt uses inverted rel0 (A -> B): solid containment hits, offset air misses.
+	{
+		b3VoxelDef d = b3DefaultVoxelDef();
+		d.cellSize = 0.1f;
+		d.cellCountX = 16;
+		d.cellCountY = 16;
+		d.cellCountZ = 16;
+		b3VoxelData* solid = b3CreateVoxelData( &d );
+		b3VoxelData_FillBox( solid, 0, 0, 0, 16, 16, 16, true );
+		b3Vec3 bp = b3Vec3_zero;
+		b3ShapeProxy ball = { &bp, 1, 0.05f };
+		b3NonlinearMotion staticA = { .start = b3Transform_identity };
+		b3NonlinearMotion insideB = { .start = { { 0.8f, 0.8f, 0.8f }, b3Quat_identity } };
+		b3NonlinearCastOutput hitIn = b3VoxelCastNonlinear( solid, &staticA, &ball, &insideB, 1.0f, 0.0f, true );
+		ENSURE( hitIn.hit && hitIn.fraction == 0.0f );
+		// maxFraction == 0.0f must also report t = 0 overlap consistently.
+		b3NonlinearCastOutput hitZero = b3VoxelCastNonlinear( solid, &staticA, &ball, &insideB, 0.0f, 0.0f, true );
+		ENSURE( hitZero.hit && hitZero.fraction == 0.0f );
+		b3DestroyVoxelData( solid );
+
+		// Offset origin (-1.6,-1.6,-1.6) with solid cells [20..28]^3 -> world [+0.4..+1.2]^3.
+		b3VoxelDef od = b3DefaultVoxelDef();
+		od.cellSize = 0.1f;
+		od.cellCountX = 32;
+		od.cellCountY = 32;
+		od.cellCountZ = 32;
+		od.origin = (b3Vec3){ -1.6f, -1.6f, -1.6f };
+		b3VoxelData* off = b3CreateVoxelData( &od );
+		b3VoxelData_FillBox( off, 20, 20, 20, 28, 28, 28, true ); // world [+0.4..+1.2]^3
+		b3NonlinearMotion airB = { .start = { { -0.8f, -0.8f, -0.8f }, b3Quat_identity } };
+		ENSURE( !b3VoxelCastNonlinear( off, &staticA, &ball, &airB, 1.0f, 0.0f, true ).hit );
+		// Moved grid A with non-zero start.p must hit when B sits on world solid, miss on mirrored air.
+		b3NonlinearMotion movedA = { .start = { { 10.0f, 0.0f, 0.0f }, b3Quat_identity } };
+		b3NonlinearMotion hitMoved = { .start = { { 10.8f, 0.8f, 0.8f }, b3Quat_identity } };
+		b3NonlinearMotion missMoved = { .start = { { 9.2f, -0.8f, -0.8f }, b3Quat_identity } };
+		ENSURE( b3VoxelCastNonlinear( off, &movedA, &ball, &hitMoved, 1.0f, 0.0f, true ).hit );
+		ENSURE( !b3VoxelCastNonlinear( off, &movedA, &ball, &missMoved, 1.0f, 0.0f, true ).hit );
+		b3DestroyVoxelData( off );
+	}
+
+	// 7. [BLOCKER-2] Near-hilt 120-deg 1.82m spear swings converge cleanly within maxIter=256 (0 misses).
+	{
+		b3Vec3 spearPts[2] = { { 0.0f, 0.0f, 0.0f }, { 1.82f, 0.0f, 0.0f } };
+		b3ShapeProxy spear = { spearPts, 2, 0.02f };
+		b3BoxHull postHull = b3MakeBoxHull( 0.05f, 0.30f, 0.05f );
+		b3ShapeProxy postProxy = { b3GetHullPoints( &postHull.base ), postHull.base.vertexCount, 0.0f };
+		float rad = 120.0f * ( 3.14159265f / 180.0f );
+		b3NonlinearMotion postM = { .start = { { 0.15f, 0.0f, 0.05f }, b3Quat_identity } };
+		b3NonlinearMotion spearM = {
+			.start = { b3Vec3_zero, b3MakeQuatFromAxisAngle( (b3Vec3){ 0.0f, 1.0f, 0.0f }, -0.5f * rad ) },
+			.angularVelocity = { 0.0f, rad, 0.0f },
+		};
+		b3NonlinearCastPairInput in = { postProxy, spear, postM, spearM, 1.0f, 0.0f, false };
+		b3NonlinearCastOutput hit = b3ShapeCastNonlinearPair( &in );
+		ENSURE( hit.hit );
+		ENSURE( hit.fraction > 0.0f && hit.fraction < 0.25f );
+
+		// Randomized near-hilt sweep (200 poses hitting posts along r in [0.12..0.45]): 0 misses.
+		uint32_t rng = 0xB0C2026u;
+		for ( int i = 0; i < 200; ++i )
+		{
+			rng = rng * 1664525u + 1013904223u;
+			float r = 0.12f + ( (float)( rng & 0xFFFFu ) / 65535.0f ) * 0.33f;
+			rng = rng * 1664525u + 1013904223u;
+			float ang = -0.35f * rad + ( (float)( rng & 0xFFFFu ) / 65535.0f ) * 0.70f * rad;
+			b3NonlinearCastPairInput ri = {
+				.proxyA = postProxy,
+				.proxyB = spear,
+				.motionA = { .start = { { r * cosf( ang ), 0.0f, -r * sinf( ang ) }, b3Quat_identity } },
+				.motionB = spearM,
+				.maxFraction = 1.0f,
+				.targetDistance = 0.0f,
+				.stopAtPenetration = false,
+			};
+			b3NonlinearCastOutput ro = b3ShapeCastNonlinearPair( &ri );
+			ENSURE( ro.hit );
+		}
+	}
+
+	// 8. [BLOCKER-3] One-sided voxel face backside rejection (all 3 repros).
+	{
+		b3VoxelDef fd = b3DefaultVoxelDef();
+		fd.cellSize = 0.1f;
+		fd.cellCountX = 16;
+		fd.cellCountY = 16;
+		fd.cellCountZ = 16;
+		b3VoxelData* floor = b3CreateVoxelData( &fd );
+		b3VoxelData_FillBox( floor, 0, 0, 0, 16, 2, 16, true ); // y=[0.0..0.2]
+		b3NonlinearMotion staticA = { .start = b3Transform_identity };
+		b3Vec3 bp = b3Vec3_zero;
+		b3ShapeProxy ball05 = { &bp, 1, 0.05f };
+		b3NonlinearMotion esc = { .start = { { 0.8f, 0.18f, 0.8f }, b3Quat_identity }, .linearVelocity = { 0.0f, 1.0f, 0.0f } };
+		ENSURE( !b3VoxelCastNonlinear( floor, &staticA, &ball05, &esc, 1.0f, 0.0f, false ).hit );
+		b3NonlinearMotion dive = esc;
+		dive.linearVelocity = (b3Vec3){ 0.0f, -1.0f, 0.0f };
+		b3NonlinearCastOutput dHit = b3VoxelCastNonlinear( floor, &staticA, &ball05, &dive, 1.0f, 0.0f, false );
+		ENSURE( dHit.hit && dHit.fraction == 0.0f && dHit.normalA.y > 0.99f );
+		b3DestroyVoxelData( floor );
+
+		b3VoxelData* roof = b3CreateVoxelData( &fd );
+		b3VoxelData_FillBox( roof, 0, 10, 0, 16, 11, 16, true ); // y=[1.0..1.1]
+		b3ShapeProxy ball02 = { &bp, 1, 0.02f };
+		b3NonlinearMotion rEsc = { .start = { { 0.8f, 1.07f, 0.8f }, b3Quat_identity }, .linearVelocity = { 0.0f, 1.0f, 0.0f } };
+		ENSURE( !b3VoxelCastNonlinear( roof, &staticA, &ball02, &rEsc, 1.0f, 0.0f, false ).hit );
+		b3DestroyVoxelData( roof );
+	}
+
+	// 9. [BLOCKER-4] Exact Coriolis and Symmetric Coriolis bow bounds.
+	{
+		b3VoxelDef cd = b3DefaultVoxelDef();
+		cd.cellSize = 0.1f;
+		cd.cellCountX = 8;
+		cd.cellCountY = 8;
+		cd.cellCountZ = 8;
+		cd.origin = (b3Vec3){ -0.4f, -0.4f, -0.4f };
+		b3VoxelData* cube = b3CreateVoxelData( &cd );
+		b3VoxelData_FillBox( cube, 3, 3, 3, 5, 5, 5, true ); // [-0.1..+0.1]^3
+		b3Vec3 bp = b3Vec3_zero;
+		b3ShapeProxy ball = { &bp, 1, 0.02f };
+
+		// Exact Coriolis: spinning voxel body A around Y while ball B translates past pivot with mid-arc hit.
+		b3NonlinearMotion rotA = {
+			.start = b3Transform_identity,
+			.angularVelocity = { 0.0f, 3.0f, 0.0f },
+		};
+		b3NonlinearMotion linB = {
+			.start = { { -1.2f, 0.0f, 0.0f }, b3Quat_identity },
+			.linearVelocity = { 2.4f, 0.0f, 0.0f },
+		};
+		b3NonlinearCastOutput c1 = b3VoxelCastNonlinear( cube, &rotA, &ball, &linB, 1.0f, 0.0f, false );
+		ENSURE( c1.hit && c1.fraction > 0.3f && c1.fraction < 0.6f );
+
+		// Symmetric Coriolis: both A (voxel body) and B (offset arm) counter-rotate with translational pass.
+		b3Vec3 armPt = { 0.0f, 0.0f, 0.6f };
+		b3ShapeProxy arm = { &armPt, 1, 0.05f };
+		b3NonlinearMotion rotA2 = {
+			.start = b3Transform_identity,
+			.angularVelocity = { 0.0f, 2.0f, 0.0f },
+		};
+		b3NonlinearMotion rotB2 = {
+			.start = { { -1.0f, 0.0f, 0.0f }, b3Quat_identity },
+			.localCenter = b3Vec3_zero,
+			.linearVelocity = { 2.0f, 0.0f, 0.0f },
+			.angularVelocity = { 0.0f, -2.0f, 0.0f },
+		};
+		b3VoxelData_FillBox( cube, 0, 3, 3, 8, 5, 5, true ); // bar [-0.4..+0.4]x[-0.1..0.1]x[-0.1..0.1]
+		b3NonlinearCastOutput c2 = b3VoxelCastNonlinear( cube, &rotA2, &arm, &rotB2, 1.0f, 0.0f, false );
+		ENSURE( c2.hit );
+		b3DestroyVoxelData( cube );
+	}
+
+	// 10. [WARN-2] Wide-wall core-overlap tangential slide vs dive with !stopAtPenetration.
+	//     [WARN-3] NaN inputs return hit=0 cleanly; maxFraction==0 catches t=0 overlap.
+	//     [WARN-5] stopAtPenetration==true t=0 normal incorporates angular velocity.
+	{
+		b3BoxHull wideWall = b3MakeBoxHull( 5.0f, 0.1f, 5.0f );
+		b3ShapeProxy wallProxy = { b3GetHullPoints( &wideWall.base ), wideWall.base.vertexCount, 0.0f };
+		b3Vec3 bp = b3Vec3_zero;
+		b3ShapeProxy ball = { &bp, 1, 0.05f };
+		b3NonlinearMotion staticA = { .start = b3Transform_identity };
+		// Embedded 4m away from wall center: meanB - meanA would be strongly +X (breaking slide!).
+		b3NonlinearMotion slide = { .start = { { 4.0f, 0.08f, 0.0f }, b3Quat_identity }, .linearVelocity = { 2.0f, 0.0f, 0.0f } };
+		b3NonlinearCastPairInput in = { wallProxy, ball, staticA, slide, 1.0f, 0.0f, false };
+		ENSURE( !b3ShapeCastNonlinearPair( &in ).hit );
+		in.motionB.linearVelocity = (b3Vec3){ 0.0f, -1.0f, 0.0f };
+		b3NonlinearCastOutput dive = b3ShapeCastNonlinearPair( &in );
+		ENSURE( dive.hit && dive.fraction == 0.0f && dive.normalA.y > 0.99f );
+
+		// maxFraction == 0.0f with overlapping shapes hits consistently.
+		in.maxFraction = 0.0f;
+		in.stopAtPenetration = true;
+		ENSURE( b3ShapeCastNonlinearPair( &in ).hit );
+
+		// NaN guards must never trap or assert.
+		float nan = 0.0f / 0.0f;
+		in.maxFraction = nan;
+		ENSURE( !b3ShapeCastNonlinearPair( &in ).hit );
+		in.maxFraction = 1.0f;
+		in.motionB.linearVelocity.x = nan;
+		ENSURE( !b3ShapeCastNonlinearPair( &in ).hit );
+		b3Transform idXf = b3GetNonlinearTransform( &in.motionB, 0.5f );
+		ENSURE( idXf.p.x == 0.0f && idXf.q.s == 1.0f );
+		b3ContactGeom sph = { .type = b3_contactGeomSphere, .sphere = { b3Vec3_zero, 0.05f } };
+		ENSURE( !b3ShapeContact( &sph, b3Transform_identity, &sph, b3Transform_identity, nan ).hit );
+
+		// [WARN-5] Rotating voxel stopAtPenetration t=0 normal uses omega x (worldPt - c0).
+		b3VoxelDef d = b3DefaultVoxelDef();
+		d.cellSize = 0.1f;
+		d.cellCountX = 8;
+		d.cellCountY = 8;
+		d.cellCountZ = 8;
+		b3VoxelData* blk = b3CreateVoxelData( &d );
+		b3VoxelData_FillBox( blk, 0, 0, 0, 8, 8, 8, true );
+		b3NonlinearMotion spinA = { .start = b3Transform_identity, .angularVelocity = { 0.0f, 0.0f, 4.0f } };
+		b3NonlinearMotion stillB = { .start = { { 0.5f, 0.1f, 0.4f }, b3Quat_identity } };
+		b3NonlinearCastOutput sp = b3VoxelCastNonlinear( blk, &spinA, &ball, &stillB, 1.0f, 0.0f, true );
+		ENSURE( sp.hit && sp.fraction == 0.0f && sp.normalA.y > 0.9f );
+		b3DestroyVoxelData( blk );
 	}
 
 	return 0;

@@ -708,8 +708,8 @@ static bool b3CommitVoxelContact( b3World* world, b3Contact* contact, const b3Sh
 	return true;
 }
 
-int b3CollideVoxelInternal( b3Manifold* outManifolds, int maxManifolds, const b3VoxelData* data,
-								   const b3Shape* shapeB, b3Transform xfBtoA, bool enableSpeculative, b3Arena* arena )
+static int b3CollideVoxelInternalSpec( b3Manifold* outManifolds, int maxManifolds, const b3VoxelData* data,
+										const b3Shape* shapeB, b3Transform xfBtoA, float specDist, b3Arena* arena )
 {
 	if ( data == NULL || data->solidCellCount <= 0 || maxManifolds <= 0 )
 	{
@@ -717,7 +717,6 @@ int b3CollideVoxelInternal( b3Manifold* outManifolds, int maxManifolds, const b3
 	}
 
 	const float linearSlop = B3_LINEAR_SLOP;
-	const float specDist = enableSpeculative ? B3_SPECULATIVE_DISTANCE : 0.0f;
 
 	b3VoxelCandList cands = {
 		.arena = arena,
@@ -818,6 +817,13 @@ int b3CollideVoxelInternal( b3Manifold* outManifolds, int maxManifolds, const b3
 	}
 
 	return count;
+}
+
+int b3CollideVoxelInternal( b3Manifold* outManifolds, int maxManifolds, const b3VoxelData* data,
+							const b3Shape* shapeB, b3Transform xfBtoA, bool enableSpeculative, b3Arena* arena )
+{
+	return b3CollideVoxelInternalSpec( outManifolds, maxManifolds, data, shapeB, xfBtoA,
+									   enableSpeculative ? B3_SPECULATIVE_DISTANCE : 0.0f, arena );
 }
 
 static inline b3AABB b3VoxelQueryBoxForShape( const b3Shape* shapeB, b3Transform xfBtoA, float specDist, bool* outValid )
@@ -991,8 +997,8 @@ bool b3ComputeVoxelPairManifolds( b3World* world, b3Contact* contact, const b3Sh
 								 incShape->voxel->cellSize * 0.5f );
 }
 
-int b3CollideVoxelAndShape( b3Manifold* manifolds, int capacity, const b3VoxelData* data, const b3Shape* shapeB,
-							b3Transform transformBtoA, bool enableSpeculative )
+int b3CollideVoxelAndShapeSpec( b3Manifold* manifolds, int capacity, const b3VoxelData* data, const b3Shape* shapeB,
+								b3Transform transformBtoA, float specDist )
 {
 	if ( capacity <= 0 )
 	{
@@ -1006,8 +1012,8 @@ int b3CollideVoxelAndShape( b3Manifold* manifolds, int capacity, const b3VoxelDa
 		.index = 0,
 		.shared = &shared,
 	};
-	int count = b3CollideVoxelInternal( manifolds, b3MinInt( capacity, B3_MAX_MANIFOLDS ), data, shapeB, transformBtoA,
-										enableSpeculative, &arena );
+	int count = b3CollideVoxelInternalSpec( manifolds, b3MinInt( capacity, B3_MAX_MANIFOLDS ), data, shapeB,
+											transformBtoA, b3MaxFloat( 0.0f, specDist ), &arena );
 	for ( int i = 0; i < shared.overflows.count; ++i )
 	{
 		b3Free( shared.overflows.data[i].data, shared.overflows.data[i].size );
@@ -1017,4 +1023,11 @@ int b3CollideVoxelAndShape( b3Manifold* manifolds, int capacity, const b3VoxelDa
 		b3Array_Destroy( shared.overflows );
 	}
 	return count;
+}
+
+int b3CollideVoxelAndShape( b3Manifold* manifolds, int capacity, const b3VoxelData* data, const b3Shape* shapeB,
+							b3Transform transformBtoA, bool enableSpeculative )
+{
+	return b3CollideVoxelAndShapeSpec( manifolds, capacity, data, shapeB, transformBtoA,
+									   enableSpeculative ? B3_SPECULATIVE_DISTANCE : 0.0f );
 }
